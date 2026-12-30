@@ -4,6 +4,19 @@
 
 内置地图默认使用 Rust 和 Vulkan 1.0（ash）绘制街道瓦片、离线线路、站点、路线及导航进度。渲染线程按视野裁剪线段，复用瓦片纹理，将可见图元批量提交到 GPU。Android 层按已显示的画面放置文字和处理选点。设备缺少 Vulkan 支持或渲染失败时自动使用 Canvas。第三方矢量地图使用各自的 Android SDK。
 
+## 地图 Key 申请与配置
+
+内置地图无需申请 Key。使用第三方地图时，任选一家服务商，登录下方官方控制台，创建或选择应用，按需要申请对应的密钥。
+
+| 服务商 | 官方申请入口 | 原生地图（矢量底图） | Web 服务（静态地图、搜索和路线规划） |
+| --- | --- | --- | --- |
+| 高德地图 | [高德开放平台 · 我的应用](https://console.amap.com/dev/key/app) | 添加 Key，选择「Android 平台 SDK」 | 添加 Key，选择「Web 服务」 |
+| 百度地图 | [百度地图开放平台 · 我的应用](https://lbsyun.baidu.com/apiconsole/key) | 创建 Android SDK 类型的 AK | 创建服务端类型的 AK |
+| 腾讯地图 | [腾讯位置服务 · 我的应用](https://lbs.qq.com/dev/console/application/mine) | 勾选「地图 SDK」，填写 Android 包名 | 勾选「WebService API」并分配调用额度 |
+
+- 打开**工具 → 设置 → 原生地图**，点对应的矢量地图。在服务商控制台填写包名 `org.fangcun.map`，高德和百度还需填写弹窗显示的签名 SHA1。自行编译或重新签名时，以实际安装包的信息为准。将申请到的 Android Key 或 AK 粘贴回方寸，阅读隐私政策后点「同意并启用」。[高德 Android SDK](https://lbs.amap.com/api/android-sdk/guide/create-project/get-key) · [百度 Android SDK](https://lbsyun.baidu.com/docs/android?title=androidsdk%2Fguide%2Fcreate-map%2Fshowmap) · [腾讯 Android SDK](https://lbs.qq.com/mobile/androidMapSDK/developerGuide/getKey)
+- 打开**工具 → 设置 → Web 服务**，点对应的服务商，粘贴 Web 服务 Key 或百度服务端 AK，点「保存」。在服务商控制台按需开通静态地图、地点检索和路线规划权限。
+
 ## 路线和数据范围
 
 - 默认使用本地站点、地标和收藏搜索。输入经纬度时按“纬度,经度”填写。路线页支持交换起终点、展开途经站、查看驾车、骑行或步行步骤及分享路线。
@@ -11,7 +24,6 @@
 - 离线换乘覆盖 53 座城市的部分轨道交通和 30 座城市的部分地面公交。数据快照为 2026-12-28，包含 23,804 条站点记录及 12,992 个带编号的地铁出入口。首末接驳和站间步行以直线估计，候车和乘车用时按距离和平均速度估算。离线图展示站点间连线，运营时间、临时封站和票价请查运营方。[数据与生成方法](tools/transit/README.md)
 - 内置街道底图按可见范围请求 OpenStreetMap。内置地图下，切到「地图显示 → 离线线路图」可关闭在线底图。内置步行、自行车和驾车分别调用 FOSSGIS 对应的 OSRM 路线服务，查询时发送起终点。公共服务适用于有限流量。FOSSGIS 要求整个应用的人工查询平均每分钟至多 10 次，自动请求平均每天至多 1,000 次。设备端共享 6 秒查询间隔，正式公开大规模分发前需使用有相应容量的服务或自建实例。[瓦片使用条款](https://operations.osmfoundation.org/policies/tiles/) · [路线服务使用条款](https://www.fossgis.de/arbeitsgruppen/osm-server/nutzungsbedingungen/)
 - 内置街道图的磁盘缓存默认 64 MB，可在「工具 → 地图显示」调整或清理。启动时优先显示本地已有的图块，缺图时可先显示已缓存的较低层级，联网补齐当前层级。首页按返回键会回到桌面，应用仍在后台时可以复用当前画面。
-- 安装后默认使用内置地图，无需注册。可在「工具 → 设置 → 原生地图」选择高德、百度或腾讯，填写个人申请的 Android 地图 SDK 密钥，阅读对应隐私政策并同意启用。申请时使用设置页显示的包名和平台要求的签名 SHA1。自行编译和重新签名后请按实际证书配置。[高德 Android SDK](https://lbs.amap.com/api/android-sdk/guide/create-project/get-key) · [百度 Android SDK](https://lbsyun.baidu.com/docs/android?title=androidsdk%2Fguide%2Fcreate-map%2Fshowmap) · [腾讯 Android SDK](https://lbs.qq.com/mobile/androidMapSDK/developerGuide/getKey)
 - 自由浏览时矢量地图由各自的 SDK 处理手势和本地缓存。在「地图显示」可以清理当前 SDK 的缓存，同时配置同一服务的 Android 和 Web 密钥后，还可以切换矢量和静态底图。删除对应 Android 密钥可撤回 SDK 授权。启用后 SDK 会处理设备、网络、地图区域和位置等信息。[高德隐私政策](https://lbs.amap.com/pages/privacy/) · [百度隐私政策](https://lbsyun.baidu.com/docs/pcsa/compliance/openprivacy) · [腾讯隐私政策](https://privacy.qq.com/document/preview/a10a8634f237464da9a95f4f07e73e40)
 - 地点搜索、附近站点和路线规划优先使用当前地图服务商的 Web 密钥。仅配置 Android 密钥时，高德使用 Android 搜索 SDK，百度和腾讯使用方寸内置搜索、离线换乘及 OSRM 在线步行、自行车和驾车。三家密钥和底图偏好分别保存在本机。
 - 使用高德、百度或腾讯的静态地图时，街道和地图标注来自所选服务商的静态地图接口，打开地点搜索时也会向该服务商查询附近站点。请为现有 Key 开通静态地图与周边检索权限。地图按视野发送中心坐标、尺寸和缩放级别，在服务支持的范围内为高分屏请求双倍分辨率。拖动、缩放或跟随导航超出当前图片范围后会刷新并使用接口配额。静态地图只在内存中保留当前图片，进程结束后需联网重新加载。切回内置地图会恢复之前的显示设置。[高德静态地图](https://lbs.amap.com/api/webservice/guide/api/staticmaps/) · [百度静态地图](https://lbsyun.baidu.com/docs/webapi?title=static%2FheightStatic) · [腾讯静态地图](https://lbs.qq.com/service/staticV2/staticGuide/staticDoc)
