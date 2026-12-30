@@ -1,0 +1,16 @@
+/.work/
+/.operation-state/
+/.gradle/
+/.kotlin/
+/.idea/
+**/build/
+/app/src/main/rust/target/
+/local.properties
+/.signing/
+__pycache__/
+*.pyc
+*.p12
+*.keystore
+*.jks
+*.iml
+*.apk

@@ -1,0 +1,14 @@
+方寸离线交通数据库 network.tsv、停车场索引 parking.tsv 与行政区搜索索引 regions.bin
+
+© OpenStreetMap 贡献者，按开放数据库许可协议 ODbL 1.0 共享。
+© OpenStreetMap contributors. This database is made available under the Open Database License 1.0.
+https://www.openstreetmap.org/copyright
+https://opendatacommons.org/licenses/odbl/1-0/
+
+数据来自 Geofabrik 2026-12-28 发布的 China 和 Beijing 提取包。
+https://download.geofabrik.de/asia/china/
+https://download.geofabrik.de/asia/china/beijing/
+
+方寸选取部分运营线路、站序和地标，合并临近同名站，按位置关联部分带编号的地铁出入口，生成站间步行连接。停车场来自 OSM 节点和区域的近似位置，未包含实时空位。行政区索引由 OSM 行政边界简化而成，供本地位置排序使用。边界附近可能存在归属偏差，覆盖不完整时会显示已有层级。数据库使用 WGS84 经纬度，随 APK 和项目源码提供。提取与转换过程见项目 tools/transit 和 tools/regions 目录。应用源码的 MIT-NC 条款仅适用于项目自身代码。
+
+离线数据不含实时班次、临时封站、实测步行路径或无障碍通行信息。站点与线路可能因数据缺口或运营调整而变化。

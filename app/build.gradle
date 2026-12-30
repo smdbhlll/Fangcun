@@ -1,0 +1,94 @@
+plugins {
+    id 'com.android.application'
+}
+
+def architectures = [
+    'arm64-v8a': 'aarch64-linux-android', 'armeabi-v7a': 'armv7-linux-androideabi',
+    'x86_64': 'x86_64-linux-android', 'x86': 'i686-linux-android'
+]
+def copyLicense = tasks.register('copyLicense', Copy) {
+    from rootProject.file('LICENSE')
+    into layout.buildDirectory.dir('generated/license')
+}
+
+android {
+    sourceSets.main.assets.srcDir(layout.buildDirectory.dir('generated/license').get().asFile)
+    namespace 'org.fangcun.map'
+    compileSdk 36
+    ndkVersion '27.1.12297006'
+
+    defaultConfig {
+        applicationId 'org.fangcun.map'
+        minSdk 26
+        targetSdk 36
+        versionCode 15
+        versionName '1.0.0'
+        ndk { abiFilters.addAll(architectures.keySet()) }
+        manifestPlaceholders = [
+            xiaomiAppId: providers.gradleProperty('xiaomiAppId').getOrElse(''),
+            xiaomiDebug: 'false'
+        ]
+    }
+    packaging.jniLibs.useLegacyPackaging = true
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    buildTypes {
+        debug { manifestPlaceholders.xiaomiDebug = 'true' }
+        release {
+            minifyEnabled true
+            // The map SDK embeds final resource IDs, which the optimized resource shrinker cannot rewrite.
+            shrinkResources false
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'maps.pro'
+        }
+    }
+}
+
+def rustDir = file('src/main/rust')
+def cargoDir = layout.buildDirectory.dir('cargo').get().asFile
+def libraries = layout.buildDirectory.dir('generated/rustJniLibs')
+def ndkDir = androidComponents.sdkComponents.ndkDirectory
+def host = System.getProperty('os.name').toLowerCase(Locale.ROOT)
+def platform = host.startsWith('windows') ? 'windows' : host.startsWith('mac') ? 'darwin' : 'linux'
+def compileMap = tasks.register('compileMap', Exec) {
+    workingDir rustDir
+    inputs.files(fileTree(rustDir) { exclude 'target/**' })
+    inputs.property('ndk', android.ndkVersion)
+    inputs.property('targets', architectures)
+    outputs.files(architectures.values().collect { new File(cargoDir, "${it}/release/libfangcun.so") })
+    commandLine 'cargo', 'build', '--release', '--locked', '--target-dir', cargoDir
+    architectures.values().each { args '--target', it }
+    doFirst {
+        def ndk = ndkDir.get().asFile
+        def tools = new File(ndk, "toolchains/llvm/prebuilt/${platform}-x86_64/bin")
+        environment 'GLSLC', new File(ndk, "shader-tools/${platform}-x86_64/glslc" + (platform == 'windows' ? '.exe' : ''))
+        architectures.values().each { target ->
+            def triple = target.replace('armv7-', 'armv7a-')
+            def prefix = 'CARGO_TARGET_' + target.toUpperCase(Locale.ROOT).replace('-', '_')
+            environment prefix + '_LINKER', new File(tools, "${triple}26-clang" + (platform == 'windows' ? '.cmd' : ''))
+            environment prefix + '_RUSTFLAGS', '-C link-arg=-Wl,-z,max-page-size=16384'
+        }
+    }
+}
+def packageMap = tasks.register('packageMap', Sync) {
+    dependsOn compileMap
+    into libraries
+    architectures.each { abi, target ->
+        from(new File(cargoDir, "${target}/release/libfangcun.so")) { into abi }
+    }
+}
+android.sourceSets.main.jniLibs.srcDir(libraries.get().asFile)
+preBuild.dependsOn(copyLicense, packageMap)
+
+dependencies {
+    implementation 'androidx.activity:activity-ktx:1.12.4'
+    implementation 'androidx.core:core-ktx:1.17.0'
+    implementation 'com.amap.api:3dmap-location-search:11.3.300_loc11.3.300_sea9.8.1'
+    implementation 'com.baidu.lbsyun:BaiduMapSDK_Map:9.0.4'
+    implementation 'com.tencent.map:tencent-map-vector-sdk:6.17.0.261204.4448ae85.249141535'
+    implementation 'com.tencent.openmap:foundation:0.9.2.2a384ec'
+    implementation 'net.jafama:jafama:2.3.2'
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.json:json:20250517'
+}

@@ -1,0 +1,429 @@
+package org.fangcun.map
+
+import android.app.AlertDialog
+import android.content.Intent
+import android.net.Uri
+import android.view.Gravity
+import android.view.View
+import android.widget.LinearLayout
+import androidx.core.view.doOnNextLayout
+
+fun MainActivity.startPlanning(start: Place?, end: Place?, mode: RouteMode? = null) {
+    waitingForOrigin = start == null
+    origin = start
+    destination = end
+    val saved = prefs.getString("routeMode", null)
+    routeMode = mode ?: RouteMode.entries.firstOrNull { it.name == saved }
+        ?: if (prefs.getBoolean("walking", false)) RouteMode.WALK else RouteMode.TRANSIT
+    stack.add(Page.PLAN)
+    calculate()
+}
+
+fun MainActivity.useLocatedOrigin() {
+    if (page != Page.PLAN || !waitingForOrigin) return
+    if (searchOrigin != null) calculate()
+}
+
+fun MainActivity.fitRoute() {
+    val route = journey ?: return
+    val path = route.legs.flatMap { it.path } + if (page == Page.RIDE) emptyList() else listOfNotNull(origin?.point, destination?.point)
+    stage.doOnNextLayout {
+        if (journey === route) {
+            position.preview()
+            map.fit(path)
+        }
+    }
+    stage.requestLayout()
+}
+
+private val MainActivity.needsBikeKey get() = routeMode == RouteMode.EBIKE &&
+    store.queryProvider?.let { store.hasWebKey(it) } != true
+
+fun MainActivity.calculate() {
+    if (waitingForOrigin || origin?.isCurrentLocation == true) {
+        origin = searchOrigin?.myLocation(origin?.city.orEmpty())
+        waitingForOrigin = origin == null
+    }
+    resolvingWalk = null
+    val token = ++routeRevision
+    routeMessage = ""
+    compact = false
+    expanded.clear()
+    chosen = 0
+    plans = emptyList()
+    routing = false
+    val start = origin
+    val end = destination
+    val data = network
+    val provider = store.queryProvider
+    plannedProvider = provider
+    val mode = routeMode
+    val saved = prefs.getString("preference_$mode", null)
+    val preference = mode.preferences.firstOrNull { it.name == saved && (it != RoutePreference.AVOID || provider != null) } ?: RoutePreference.DEFAULT
+    routePreference = preference
+    val region = start?.resolvedRegion(data?.regions)?.city.orEmpty().ifBlank { end?.city.orEmpty() }.ifBlank { city }
+    when {
+        needsBikeKey || start == null || end == null -> routeMessage = ""
+        start.point.distanceTo(end.point) < 20 -> routeMessage = "起终点很近，请重新选点"
+        provider == null && mode == RouteMode.TRANSIT && data == null -> routeMessage = "正在载入离线交通数据…"
+        else -> routing = true
+    }
+    render()
+    if (!routing || start == null || end == null) return
+    worker.execute {
+        val result = runCatching {
+            when {
+                mode != RouteMode.TRANSIT -> store.roadRoutes(provider, start, end, mode, preference)
+                provider != null -> store.online(provider).routes(start, end, region, mode, preference)
+                else -> data!!.routes(start, end, preference)
+            }
+        }
+        runOnUiThread {
+            if (isDestroyed || routeRevision != token) return@runOnUiThread
+            val cooldown = result.exceptionOrNull() as? Osrm.Cooldown
+            if (cooldown != null) {
+                stage.postDelayed({
+                    if (isDestroyed || routeRevision != token) return@postDelayed
+                    if (page == Page.PLAN) calculate() else {
+                        routing = false
+                        routeMessage = "请重新查询路线"
+                    }
+                }, cooldown.delayMillis)
+                return@runOnUiThread
+            }
+            routing = false
+            plans = result.getOrDefault(emptyList()).filter { it.legs.isNotEmpty() }
+            if (plans.isEmpty()) routeMessage = result.exceptionOrNull()?.message ?: if (provider == null && mode == RouteMode.TRANSIT)
+                "内置线路未找到换乘方案，可改用其他出行方式或在线服务。" else "没有找到路线，请调整起终点。"
+            if (page == Page.PLAN) {
+                render()
+                fitRoute()
+            }
+        }
+    }
+}
+
+private fun MainActivity.summary(plan: Journey) = listOfNotNull(
+    if (plan.minutes > 0) "约 ${plan.minutes} 分钟" else null,
+    when {
+        plan.mode.vehicle -> distance(plan.legs.single().meters)
+        plan.transfers > 0 -> "换乘 ${plan.transfers} 次"
+        routeMode == RouteMode.TRANSIT -> "直达"
+        else -> null
+    },
+    if (plan.walkingMeters > 0) "步行 " + distance(plan.walkingMeters) else null,
+    plan.fare.ifBlank { null }
+).joinToString("  ·  ")
+
+private fun MainActivity.compactBar(body: LinearLayout): Boolean {
+    val route = journey ?: return false
+    if (!compact || wide) return false
+    body.add(button("展开路线   ·   约 ${route.minutes} 分钟", Icon.Route) { toggleCompact() })
+    navigationButton(body, route)
+    return true
+}
+
+private fun MainActivity.navigationButton(body: LinearLayout, plan: Journey) {
+    val title = when {
+        app.ride != null -> "返回导航"
+        plan.mode.vehicle -> "开始${plan.mode.label}导航"
+        plan.legs.all { it.mode == Mode.WALK } -> "开始步行导航"
+        else -> "开始乘车导航"
+    }
+    body.gap(8)
+    body.add(button(title, Icon.Compass, true) { rides.begin(plan) })
+}
+
+private fun MainActivity.minimize() = if (wide || plans.isEmpty()) null else
+    button("看全图", plain = true) { toggleCompact() }.apply { pad(8, 0) }
+
+private fun MainActivity.selectMode(mode: RouteMode) {
+    routeMode = mode
+    prefs.edit().apply {
+        putString("routeMode", mode.name)
+        if (mode.cycling) putBoolean("electricBike", mode == RouteMode.EBIKE)
+    }.apply()
+    calculate()
+}
+
+private fun MainActivity.selectPreference(preference: RoutePreference) {
+    if (preference == routePreference) return
+    prefs.edit().putString("preference_$routeMode", preference.name).apply()
+    calculate()
+}
+
+private fun MainActivity.routeOptions(body: LinearLayout) {
+    val bike = if (prefs.getBoolean("electricBike", false)) RouteMode.EBIKE else RouteMode.BIKE
+    val modes = listOf(RouteMode.TRANSIT, RouteMode.WALK, bike, RouteMode.DRIVE)
+    body.options(listOf("公交地铁", "步行", "骑行", "驾车"), modes.indexOf(routeMode)) { selectMode(modes[it]) }
+    body.gap(6)
+    val choices = routeMode.preferences.filter { it != RoutePreference.AVOID || plannedProvider != null }
+    val labels = choices.map { it.label }
+    val selected = choices.indexOf(routePreference)
+    if (!routeMode.cycling) {
+        body.options(labels, selected) { selectPreference(choices[it]) }
+        return
+    }
+    val bikes = listOf(RouteMode.BIKE, RouteMode.EBIKE)
+    body.add(row().apply {
+        add(col().apply {
+            options(bikes.map { it.label }, bikes.indexOf(routeMode)) { selectMode(bikes[it]) }
+        }, 0, WRAP, 1f)
+        gap(8)
+        add(button(routePreference.label, Icon.Settings) {
+            AlertDialog.Builder(dialogContext()).setTitle("${routeMode.label}路线偏好")
+                .setSingleChoiceItems(labels.toTypedArray(), selected) { dialog, index ->
+                    dialog.dismiss()
+                    selectPreference(choices[index])
+                }.setNegativeButton("取消", null).show()
+        }.apply { contentDescription = "路线偏好，${routePreference.label}" }, dp(94))
+    })
+}
+
+private fun routeTitles(plans: List<Journey>): List<String> {
+    val roads = plans.map { plan ->
+        plan.legs.singleOrNull()?.steps.orEmpty().map { it.road }.filter { it.isNotBlank() }.distinct()
+    }
+    val occurrences = roads.flatten().groupingBy { it }.eachCount()
+    return plans.mapIndexed { index, plan ->
+        if (plan.mode == RouteMode.TRANSIT) {
+            plan.legs.filter { it.mode.transit }.joinToString("  ›  ") { it.title }
+        } else {
+            // Routes often share the first few streets. Prefer names that distinguish them.
+            val names = roads[index].filter { occurrences[it] == 1 }.ifEmpty { roads[index] }
+            when {
+                names.isNotEmpty() -> "途经 " + names.take(2).joinToString("、")
+                plan.mode == RouteMode.WALK -> "全程步行"
+                else -> plan.legs.single().title
+            }
+        }
+    }
+}
+
+fun MainActivity.planContent(body: LinearLayout) {
+    if (compactBar(body)) return
+    val title = when {
+        needsBikeKey -> "路线 · 电动车"
+        plannedProvider != null -> "路线 · " + plannedProvider?.label
+        routeMode == RouteMode.TRANSIT -> "路线 · 离线估算"
+        else -> "路线 · OSRM"
+    }
+    header(body, title, minimize())
+    body.add(row().apply {
+        background = shape(soft, 16)
+        pad(8, 2)
+        val fields = col()
+        for ((target, place) in listOf(Field.START to origin, Field.END to destination)) {
+            val start = target == Field.START
+            fields.add(row().apply {
+                add(glyph(Icon.Dot, if (start) accent else coral, 19), dp(28), dp(32))
+                val hint = if (start) "选择起点" else "选择终点"
+                add(label(place?.name ?: hint, 16, if (place != null) ink else secondary, place != null).oneLine(), 0, WRAP, 1f)
+                hit { search(target) }
+            }, MATCH, dp(46))
+            if (start) fields.add(View(context).apply { setBackgroundColor(0x2075938A) }, MATCH, dp(1))
+        }
+        add(fields, 0, WRAP, 1f)
+        add(iconButton(Icon.Swap, "交换起终点", accent) {
+            waitingForOrigin = false
+            val temp = origin
+            origin = destination
+            destination = temp
+            calculate()
+        }, dp(44), dp(54))
+    })
+    body.gap(10)
+    routeOptions(body)
+    if (needsBikeKey) {
+        body.note("电动自行车路线需要高德、百度或腾讯的 Web 服务密钥。")
+        body.add(button("设置地图服务", Icon.Settings) { show(Page.SETTINGS) })
+        if (Provider.entries.any(store::hasWebKey)) body.entry(Icon.Layers, "切换地图服务") { switchProvider() }
+        return
+    }
+    if (routePreference == RoutePreference.AVOID) {
+        body.note("避拥堵导航每 3 分钟将当前位置和终点发送至${plannedProvider?.label}，按最新推荐路线调整。")
+    }
+    if (routing) body.note("正在规划路线…")
+    if (routeMessage.isNotBlank()) {
+        body.note(routeMessage)
+        if (store.queryProvider != null || routeMode != RouteMode.TRANSIT) body.add(button("重新查询") { calculate() })
+    }
+    if (origin == null || destination == null) {
+        if (origin == null) body.entry(Icon.Locate, "用我的位置出发") { field = Field.START; locate(true) }
+        store.history.firstOrNull { it.point != origin?.point && it.point != destination?.point }?.let { p ->
+            body.entry(Icon.Clock, p.name, "最近搜索 · ${p.city}") {
+                field = if (destination == null) Field.END else Field.START
+                choose(p)
+            }
+        }
+    }
+    journey?.let { navigationButton(body, it) }
+    if (routeMode == RouteMode.TRANSIT && plans.isNotEmpty()) {
+        body.entry(Icon.Bus, "下车提醒", end = alertSummary()) { rideAlerts() }
+    }
+    val titles = routeTitles(plans)
+    plans.forEachIndexed { index, plan ->
+        body.gap(8)
+        val card = col().apply {
+            background = shape(if (index == chosen) mint else soft, 14)
+            pad(12, 12)
+            add(row().apply {
+                add(label(titles[index], 16, if (index == chosen) accent else ink, true), 0, WRAP, 1f)
+                add(glyph(Icon.Next, accent, 17), dp(18), dp(20))
+            })
+            gap(5)
+            add(label(summary(plan), 13, secondary))
+            if (plan.driving) trafficSummary(this, plan.legs.single())
+            hit {
+                chosen = index
+                expanded.clear()
+                show(Page.DETAILS)
+                fitRoute()
+            }
+        }
+        body.add(card)
+    }
+    if (routeMode == RouteMode.DRIVE && destination != null) {
+        body.entry(Icon.Car, "终点附近停车场", "选择停车场作为驾车终点") {
+            destination?.let { findParking(it.point, asDestination = true) }
+        }
+    }
+    if (plans.size == 1 && routePreference != RoutePreference.DEFAULT) body.note("当前仅有一条可选路线。")
+    if (plans.isNotEmpty() && plans[chosen].note.isNotBlank()) body.note(plans[chosen].note)
+    val service = store.queryProvider?.label ?: if (routeMode == RouteMode.TRANSIT) "离线换乘" else "OSRM 在线${routeMode.label}"
+    val info = when {
+        store.queryProvider != null -> "在线查询"
+        routeMode != RouteMode.TRANSIT -> "起终点发送至 FOSSGIS"
+        else -> "内置轨道交通及部分地面公交"
+    }
+    body.entry(Icon.Layers, service, info, "切换 SDK") { switchProvider() }
+    val from = origin
+    val to = destination
+    if (!routeMode.cycling && from != null && to != null) body.entry(Icon.Link, "用${store.external.label}地图查看", "打开外部路线规划") {
+        open(routeUri(store.external, from, to, city, routeMode))
+    }
+}
+
+private fun Leg.text(): String {
+    val head = if (mode.transit) title else "$title " + distance(meters)
+    val dir = when {
+        direction.isBlank() -> ""
+        direction.endsWith("方向") || "下一站" in direction -> direction
+        else -> "$direction 方向"
+    }
+    return listOf(head, dir, if (stopCount > 0) "$stopCount 站" else "", if (minutes > 0) "$minutes 分钟" else "")
+        .filter { it.isNotBlank() }.joinToString(" · ")
+}
+
+fun MainActivity.detailsContent(body: LinearLayout) {
+    val plan = journey ?: return
+    if (compactBar(body)) return
+    header(body, if (routeMode == RouteMode.TRANSIT) "换乘详情" else routeMode.label + "路线", minimize())
+    body.add(label(summary(plan), 15, accent, true))
+    navigationButton(body, plan)
+    if (plan.driving) trafficSummary(body, plan.legs.single())
+    if (plan.note.isNotBlank()) body.note(plan.note)
+    body.gap(6)
+    for ((index, leg) in plan.legs.withIndex()) {
+        val walk = leg.mode == Mode.WALK
+        val tone = when {
+            walk -> color(0x3566B5, 0x88BBFF)
+            leg.color == 0 -> jade
+            else -> leg.color
+        }
+        val item = row().apply { gravity = Gravity.TOP }
+        item.add(col().apply {
+            val icon = when (leg.mode) {
+                Mode.WALK -> Icon.Walk
+                Mode.DRIVE -> Icon.Car
+                Mode.BIKE, Mode.EBIKE -> Icon.Bike
+                Mode.BUS -> Icon.Bus
+                else -> Icon.Metro
+            }
+            add(glyph(icon, android.graphics.Color.WHITE, 18).apply { background = shape(tone, 11) }, dp(31), dp(31))
+            if (index < plan.legs.lastIndex) add(View(context).apply { setBackgroundColor(tone) }, dp(3), 0, 1f)
+            gravity = Gravity.CENTER_HORIZONTAL
+        }, dp(32), MATCH)
+        item.gap(12)
+        val info = col().apply {
+            val previous = plan.legs.getOrNull(index - 1)
+            val transfer = previous != null && previous.mode.transit && previous.to == leg.from
+            val action = when {
+                !transfer -> ""
+                walk -> "  下车"
+                else -> "  换乘"
+            }
+            if (leg.from.isNotBlank()) add(label(leg.from + action, 17, ink, true))
+            gap(4)
+            add(label(leg.text(), 15, if (walk) secondary else accent, !walk))
+            if (transfer && !walk && previous?.mode == Mode.METRO && leg.mode == Mode.METRO) {
+                note(if (plan.source == "离线换乘") "跟随站内换乘标识 · 预留约 2 分钟" else "跟随站内换乘标识")
+            }
+            for (gate in listOfNotNull(leg.exit, leg.entrance)) {
+                val point = gate.point ?: continue
+                val verb = if (gate == leg.entrance) "进站" else "出站"
+                entry(Icon.Pin, "${gate.name} · $verb", end = "地图定位") {
+                    position.pan()
+                    map.move(point, 17.5)
+                }
+            }
+            if (leg.straightLine && leg.walkStart.distanceTo(leg.walkEnd) >= 20) {
+                val caption = if (resolvingWalk === leg) "查询步行道路中…" else "按道路规划这段步行"
+                entry(Icon.Walk, caption, "向 OSRM 发送本段起终点") { refineWalk(plan, index) }
+            }
+            if (leg.instructions.isNotEmpty()) {
+                for (step in leg.instructions) {
+                    gap(5)
+                    add(label(step, 14, secondary))
+                }
+            }
+            if (leg.stops.isNotEmpty()) {
+                val visible = index in expanded
+                val toggle = label(if (visible) "收起途经站  ⌃" else "查看途经站  ﹀", 14, accent, true)
+                val stops = label(leg.stops.joinToString("  →  "), 14, secondary)
+                stops.visibility = if (visible) View.VISIBLE else View.GONE
+                toggle.hit {
+                    if (!expanded.add(index)) expanded.remove(index)
+                    stops.visibility = if (index in expanded) View.VISIBLE else View.GONE
+                    toggle.text = if (index in expanded) "收起途经站  ⌃" else "查看途经站  ﹀"
+                }
+                add(toggle, MATCH, dp(42))
+                add(stops)
+            }
+            if (leg.to.isNotBlank() && leg.to != plan.legs.getOrNull(index + 1)?.from) {
+                gap(5)
+                add(label(leg.to + if (leg.mode.transit) "  下车" else "", 15, ink, true))
+            }
+            gap(18)
+        }
+        item.add(info, 0, WRAP, 1f)
+        if (leg.path.isNotEmpty()) item.hit { map.fit(leg.path) }
+        body.add(item)
+    }
+    body.add(label("到达 · ${destination?.name}", 17, ink, true))
+    body.note(plan.source)
+    body.add(row().apply {
+        add(button("全程预览", Icon.Route) { if (wide) fitRoute() else toggleCompact() }, 0, WRAP, 1f)
+        gap()
+        add(button("分享路线", Icon.Share, primary = true) {
+            val itinerary = buildString {
+                appendLine("${origin?.name} → ${destination?.name}")
+                appendLine(summary(plan))
+                for (leg in plan.legs) {
+                    val stationNames = listOf(leg.from, leg.to).filter { it.isNotBlank() }.joinToString(" → ")
+                    if (stationNames.isNotEmpty()) append("$stationNames   ")
+                    appendLine(leg.text())
+                    leg.instructions.forEach { appendLine(it) }
+                }
+                appendLine(plan.note)
+                append("方寸 · ${plan.source}")
+                if (store.queryProvider == null) append(" · © OpenStreetMap 贡献者")
+            }
+            val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, itinerary)
+            startActivity(Intent.createChooser(send, "分享路线"))
+        }, 0, WRAP, 1f)
+    })
+    if (plan.source.contains("OSRM")) body.entry(Icon.Link, "© OpenStreetMap 贡献者", "反馈地图问题") {
+        open(Uri.parse("https://www.openstreetmap.org/fixthemap"))
+    }
+}
