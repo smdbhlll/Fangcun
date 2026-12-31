@@ -8,8 +8,17 @@
 
 ---
 
+## 界面预览
+
+| 首页浏览与收藏标注 | 路线规划与方案对比 | 驾车导航与车道引导 | 深色模式与北斗卫星检测 |
+| :---: | :---: | :---: | :---: |
+| <img src="docs/images/preview-home.png" width="210" alt="首页浏览与收藏标注" /> | <img src="docs/images/preview-plan.png" width="210" alt="路线规划与方案对比" /> | <img src="docs/images/preview-ride.png" width="210" alt="驾车导航与车道引导" /> | <img src="docs/images/preview-dark.png" width="210" alt="深色模式与北斗卫星检测" /> |
+
+---
+
 ## 快速导航
 
+- [界面预览](#界面预览)
 - [一图看懂：内置模式 vs 接入第三方地图](#一图看懂内置模式-vs-接入第三方地图)
 - [核心功能](#核心功能)
 - [配置第三方地图 Key（可选）](#配置第三方地图-key可选)
