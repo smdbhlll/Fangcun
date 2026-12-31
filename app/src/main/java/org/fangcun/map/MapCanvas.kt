@@ -14,6 +14,7 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.Rect
 import android.graphics.RectF
+import android.graphics.Region as ScreenRegion
 import android.graphics.Typeface
 import android.net.Uri
 import android.view.GestureDetector
@@ -52,9 +53,19 @@ class MapCanvas(context: Context, private val store: Storage, private val worker
     var showTraffic = false
     var satellite = false
     var terrain = false
+        get() = field && !offline
     var showParked = true
     var showFavoriteNames = true
     var road: RoadTracker? = null
+    private var cityLayer: CityLayer? = null
+    internal var cityGraph: CityGraph? = null
+        set(value) {
+            if (field === value) return
+            field = value
+            cityLayer?.close()
+            cityLayer = value?.let { CityLayer(it, ::postInvalidateOnAnimation) }
+            invalidate()
+        }
     internal var walkArea: WalkArea? = null
     internal var stationStep: StationStep? = null
     var destinationRadius = 0
@@ -87,8 +98,11 @@ class MapCanvas(context: Context, private val store: Storage, private val worker
         close()
     }
     private val markerPaths = markerIcons.associateWith { androidx.core.graphics.PathParser.createPathFromPathData(it.path) }
-    private var showTiles = false
-    private var showLines = true
+    private var offline = false
+    private var tilesEnabled = false
+    private var linesEnabled = true
+    private val showTiles get() = tilesEnabled && !offline
+    private val showLines get() = linesEnabled || !showTiles
     private var dense = true
     private var palette = MapPalette(false)
     private val dark get() = palette.dark
@@ -201,12 +215,13 @@ class MapCanvas(context: Context, private val store: Storage, private val worker
 
     fun zoomBy(delta: Double) = move(zoomAnchor ?: center, zoom + delta, animate = true)
 
-    fun syncProvider(coveredByPanel: Boolean) {
+    fun syncProvider(coveredByPanel: Boolean, offline: Boolean = false) {
         this.coveredByPanel = coveredByPanel
         if (coveredByPanel) online?.pause()
-        val selected = store.provider
-        val useVector = store.vectorEnabled
-        if (provider == selected && vectorSelected == useVector && keyRevision == store.mapKeyRevision) return
+        val selected = if (offline) null else store.provider
+        val useVector = !offline && store.vectorEnabled
+        if (this.offline == offline && provider == selected && vectorSelected == useVector && keyRevision == store.mapKeyRevision) return
+        this.offline = offline
         keyRevision = store.mapKeyRevision
         provider = selected
         vectorSelected = useVector
@@ -306,7 +321,10 @@ class MapCanvas(context: Context, private val store: Storage, private val worker
         vector?.pause()
     }
 
-    fun lowMemory() { vector?.lowMemory() }
+    fun lowMemory() {
+        cityLayer?.clear()
+        vector?.lowMemory()
+    }
 
     fun clearVectorCache(done: (Boolean) -> Unit) {
         val layer = vector ?: return done(false)
@@ -428,8 +446,8 @@ class MapCanvas(context: Context, private val store: Storage, private val worker
             dp = resources.displayMetrics.density
             dash = DashPathEffect(floatArrayOf(5 * dp, 7 * dp), 0f)
         }
-        showTiles = tiles
-        showLines = lines || !tiles
+        tilesEnabled = tiles
+        linesEnabled = lines
         this.dense = dense
         if (palette.dark != dark) palette = MapPalette(dark)
         tileCache.setLimit(cacheMb)
@@ -452,6 +470,7 @@ class MapCanvas(context: Context, private val store: Storage, private val worker
         vector?.close()
         vector = null
         tileCache.close()
+        cityLayer?.close()
         scroller.forceFinished(true)
     }
 
@@ -467,6 +486,7 @@ class MapCanvas(context: Context, private val store: Storage, private val worker
         super.onWindowVisibilityChanged(visibility)
         if (visibility != VISIBLE) {
             tileCache.show(emptySet())
+            cityLayer?.show(emptySet())
             online?.pause()
         } else invalidate()
     }
@@ -664,6 +684,8 @@ class MapCanvas(context: Context, private val store: Storage, private val worker
         otherLabels.clear()
         busLabels.clear()
         val camera = frame
+        val city = cityLayer?.takeIf { provider == null && !showTiles && camera.zoom >= 9.2 }
+        if (city == null) cityLayer?.show(emptySet())
         val local = walkArea?.takeIf {
             provider == null && !showTiles && camera.zoom >= 12 && areaVisible(camera, it)
         }
@@ -671,7 +693,7 @@ class MapCanvas(context: Context, private val store: Storage, private val worker
         val canvasRoute = local != null || direct
         val pending = vulkan?.whileRendering
         val requested = if (provider == null && pending == null) {
-            val tiles = if (showTiles) visibleTiles(camera) else TileBatch()
+            val tiles = if (showTiles || city != null) visibleTiles(camera, city) else TileBatch()
             MapScene(camera, tiles, network, if (canvasRoute) emptyList() else route, palette,
                 showTiles, showLines, dense, journey?.mode?.vehicle == true, road)
         } else null
@@ -725,6 +747,7 @@ class MapCanvas(context: Context, private val store: Storage, private val worker
         for (stop in primaryLabels) label(canvas, view, stop.place, view.x(stop.x, stop.y), view.y(stop.x, stop.y), true)
         for (stop in otherLabels) label(canvas, view, stop.place, view.x(stop.x, stop.y), view.y(stop.x, stop.y), false)
         for (stop in busLabels) label(canvas, view, stop.place, view.x(stop.x, stop.y), view.y(stop.x, stop.y), false)
+        if (scene != null && scene.tiles.images.any { it.streets.isNotEmpty() }) drawStreetNames(canvas, scene)
         drawMarkers(canvas, view)
         if (current != null) locationDot(canvas, markerX, markerY, view.bearing)
         if (source?.awaitingFirstImage == true || (vectorSelected && vectorLoading)) {
@@ -767,8 +790,8 @@ class MapCanvas(context: Context, private val store: Storage, private val worker
         for ((bitmap, crop, out) in scene.tiles.images) canvas.drawBitmap(bitmap, crop, out, tilePaint)
     }
 
-    private fun visibleTiles(view: MapFrame): TileBatch {
-        val z = if (terrain) minOf(17, view.streetLevel()) else view.streetLevel()
+    private fun visibleTiles(view: MapFrame, city: CityLayer?): TileBatch {
+        val z = if (terrain && city == null) minOf(17, view.streetLevel()) else view.streetLevel()
         val n = 1 shl z
         val edge = view.size / n
         // Insets move the camera for the floating controls. Their rounded edges and
@@ -790,22 +813,69 @@ class MapCanvas(context: Context, private val store: Storage, private val worker
             // A cached parent prevents flicker during zoom. Never fetch an extra zoom level.
             for (level in 0..2) {
                 val key = if (level == 0) tile else tile.parent(level)
-                val bitmap = tileCache[key] ?: continue
+                val local = city?.get(key)
+                if (local != null && local.bitmap == null) break
+                val bitmap = (if (city == null) tileCache[key] else local?.bitmap) ?: continue
                 val size = bitmap.width shr level
                 val mask = (1 shl level) - 1
                 val px = (tile.x and mask) * size
                 val py = (y and mask) * size
                 val out = RectF(round(tx), round(ty), round(tx + edge).toFloat(), round(ty + edge).toFloat())
-                batch.images.add(TileDraw(bitmap, Rect(px, py, px + size, py + size), out))
+                val streets = if (level == 0) local?.streets.orEmpty() else emptyList()
+                batch.images.add(TileDraw(bitmap, Rect(px, py, px + size, py + size), out, streets))
                 break
             }
         }
-        if (!moving && isShown && windowVisibility == VISIBLE) {
+        if ((!moving || city != null) && isShown && windowVisibility == VISIBLE) {
             wanted.sortBy { abs(it.y * 2 - y0 - y1) + abs(it.x * 2 - x0 - x1) }
-            tileCache.show(wanted.toSet())
+            if (city != null) city.show(wanted.toSet()) else tileCache.show(wanted.toSet())
         }
         batch.complete = batch.images.size == wanted.size
         return batch
+    }
+
+    private fun drawStreetNames(canvas: Canvas, scene: MapScene) {
+        val view = scene.view
+        val streets = hashSetOf<String>()
+        // Keep the route unobstructed even between sparse navigation points.
+        val corridor = ScreenRegion()
+        if (route.isNotEmpty()) {
+            val clip = ScreenRegion(0, 0, width, height)
+            val outline = Path()
+            val leg = ScreenRegion()
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = 12f * dp
+            for (line in route) {
+                if (!line.trace(path, view)) continue
+                paint.getFillPath(path, outline)
+                leg.setPath(outline, clip)
+                corridor.op(leg, ScreenRegion.Op.UNION)
+            }
+            paint.style = Paint.Style.FILL
+        }
+        val overlap = ScreenRegion()
+        val rect = RectF()
+        paint.typeface = Typeface.DEFAULT
+        paint.textSize = 10.5f * dp
+        val baseline = -(paint.descent() + paint.ascent()) / 2
+        for (image in scene.tiles.images) for (street in image.streets) {
+            if (street.name in streets) continue
+            val x = view.x(street.point)
+            val y = view.y(street.point)
+            val halfWidth = paint.measureText(street.name) / 2 + 7 * dp
+            rect.set(x - halfWidth, y - 11 * dp, x + halfWidth, y + 11 * dp)
+            if (!bounds.contains(rect) || rect.bottom > bounds.bottom - 24 * dp) continue
+            if (occupied.any { RectF.intersects(rect, it) }) continue
+            if (!corridor.isEmpty) {
+                overlap.set(rect.left.toInt(), rect.top.toInt(), rect.right.toInt(), rect.bottom.toInt())
+                if (overlap.op(corridor, ScreenRegion.Op.INTERSECT)) continue
+            }
+            text(canvas, street.name, x, y + baseline, muted)
+            streets.add(street.name)
+            val target = RectF(rect)
+            occupied.add(target)
+            hitTargets.add(target to street)
+        }
     }
 
     private fun drawScale(canvas: Canvas, view: MapFrame) {

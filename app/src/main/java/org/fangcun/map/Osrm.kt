@@ -83,7 +83,7 @@ internal object Osrm {
         val journeys = try {
             connection.connectTimeout = 6000
             connection.readTimeout = 10000
-            connection.setRequestProperty("User-Agent", "Fangcun/1.3.0 (Android; org.fangcun.map)")
+            connection.setRequestProperty("User-Agent", "Fangcun/1.4.0 (Android; org.fangcun.map)")
             sentAt = SystemClock.elapsedRealtime()
             if (connection.responseCode == 400) throw IllegalArgumentException("未找到附近可通行的道路，请调整选点")
             val result = connection.inputStream.bufferedReader().use { JSONObject(it.readText()) }

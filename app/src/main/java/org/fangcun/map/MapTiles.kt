@@ -20,7 +20,7 @@ internal data class Tile(val z: Int, val x: Int, val y: Int, val terrain: Boolea
 
 /** Keep the map cache private: Android's global HTTP cache would also cache API queries. */
 internal class MapTiles(context: Context, private val refresh: (Long) -> Unit) {
-    private val userAgent = "Fangcun/1.3.0 (Android; " + context.packageName + "; https://github.com/smdbhlll/Fangcun)"
+    private val userAgent = "Fangcun/1.4.0 (Android; " + context.packageName + "; https://github.com/smdbhlll/Fangcun)"
     private val reader = Executors.newSingleThreadExecutor()
     private val downloads = Executors.newFixedThreadPool(3)
     private val downloading = ConcurrentHashMap.newKeySet<Tile>()

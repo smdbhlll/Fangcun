@@ -16,6 +16,7 @@ import java.util.concurrent.Executors
 /** One trip per app process. Location subscriptions and controls run on the main looper. */
 class Fangcun : Application() {
     internal val walkingMaps by lazy { WalkingMaps(this) }
+    internal val cityMaps by lazy { CityMaps(this) }
     val positions by lazy { LocationFeed(this) }
     var pending: Navigation? = null
     var ride: Navigation? = null
@@ -154,7 +155,7 @@ class RideService : Service() {
         val from = fix.point().myLocation()
         val provider = trip.provider
         val plan = trip.journey
-        val area = app.walkingMaps.area
+        val roads = trip.offlineRoads
         val request = ++replanId
         checkingTraffic = traffic
         if (!traffic) nextAutoReplan = SystemClock.elapsedRealtime() + 30000
@@ -163,8 +164,9 @@ class RideService : Service() {
         app.changed?.invoke()
         worker.execute {
             val result = runCatching {
-                if (plan.walkSource == WalkSource.LOCAL) area?.route(from, trip.destination, plan.avoidSteps)
-                else storage.roadRoutes(provider, from, trip.destination, trip.mode, trip.preference).firstOrNull()
+                if (plan.walkSource == WalkSource.LOCAL) {
+                    roads?.route(from, trip.destination, trip.mode, trip.preference, plan.avoidSteps)
+                } else storage.roadRoutes(provider, from, trip.destination, trip.mode, trip.preference).firstOrNull()
             }
             main.post {
                 if (request != replanId || app.ride !== trip) return@post

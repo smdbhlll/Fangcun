@@ -24,9 +24,14 @@ class RideSpeech(private val context: Context, private val status: (String) -> U
     private val main = Handler(Looper.getMainLooper())
     private val attributes = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()
-    private val supported = setOf(AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
-        AudioDeviceInfo.TYPE_USB_HEADSET, AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
-        AudioDeviceInfo.TYPE_BLE_HEADSET, AudioDeviceInfo.TYPE_HEARING_AID)
+    private val supported = buildSet {
+        add(AudioDeviceInfo.TYPE_WIRED_HEADSET)
+        add(AudioDeviceInfo.TYPE_WIRED_HEADPHONES)
+        add(AudioDeviceInfo.TYPE_USB_HEADSET)
+        add(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP)
+        if (Build.VERSION.SDK_INT >= 28) add(AudioDeviceInfo.TYPE_HEARING_AID)
+        if (Build.VERSION.SDK_INT >= 31) add(AudioDeviceInfo.TYPE_BLE_HEADSET)
+    }
     private var engine: TextToSpeech? = null
     private var ready = false
     private var closed = false
@@ -56,7 +61,9 @@ class RideSpeech(private val context: Context, private val status: (String) -> U
     }
     private fun checkHeadphones() {
         if (closed) return
-        if (!headphones()) {
+        if (Build.VERSION.SDK_INT < 28) {
+            status("耳机播报需要 Android 9 或更高版本")
+        } else if (!headphones()) {
             status("连接耳机后自动播报")
             stopAudio()
         } else if (engine == null) {
@@ -94,6 +101,7 @@ class RideSpeech(private val context: Context, private val status: (String) -> U
         }
     }
     private fun play() {
+        if (Build.VERSION.SDK_INT < 28) return stopAudio()
         val file = output ?: return
         if (closed || !headphones()) return stopAudio()
         val speech = MediaPlayer()

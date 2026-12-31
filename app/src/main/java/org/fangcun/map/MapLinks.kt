@@ -94,7 +94,6 @@ internal fun MainActivity.receiveLocation(intent: Intent) {
     val place = text?.let(::sharedPlace) ?: return toast("请分享包含坐标的地图链接")
     if (page != Page.HOME) {
         hideKeyboard()
-        routeRevision++
         points.clear()
         show(Page.HOME)
     }

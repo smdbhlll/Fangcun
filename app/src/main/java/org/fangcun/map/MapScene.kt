@@ -25,7 +25,7 @@ internal fun lineColor(leg: Leg, dark: Boolean): Int = when {
     else -> 0xff10987e.toInt()
 }
 
-internal data class TileDraw(val bitmap: Bitmap, val crop: Rect, val out: RectF)
+internal data class TileDraw(val bitmap: Bitmap, val crop: Rect, val out: RectF, val streets: List<Place> = emptyList())
 internal class TileBatch {
     val images = ArrayList<TileDraw>()
     var complete = false

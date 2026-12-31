@@ -140,6 +140,8 @@ class LocationFeed(private val context: Context,
         if (requested) {
             try {
                 reporting = manager.registerGnssStatusCallback(gnss, main)
+            } catch (_: SecurityException) {
+                reporting = false
             } catch (_: RuntimeException) { /* Continue with system location if status is unavailable. */ }
         } else {
             reporting = false
@@ -221,7 +223,15 @@ class LocationFeed(private val context: Context,
         }
         if (enabled) {
             val recent = providers.filter { manager.isProviderEnabled(it) }
-                .mapNotNull { runCatching { manager.getLastKnownLocation(it) }.getOrNull() }
+                .mapNotNull { provider ->
+                    try {
+                        manager.getLastKnownLocation(provider)
+                    } catch (_: SecurityException) {
+                        null
+                    } catch (_: IllegalArgumentException) {
+                        null
+                    }
+                }
                 .filter { it.ageMillis() in 0..minOf(10000L, expiryMillis) && it.hasAccuracy() && it.accuracy > 0 }
             lastGps = recent.firstOrNull { it.provider == GPS_PROVIDER }
             recent.sortedBy { it.provider != GPS_PROVIDER }.minByOrNull { it.accuracy }?.let(::onLocationChanged)

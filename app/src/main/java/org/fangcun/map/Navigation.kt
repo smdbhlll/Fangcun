@@ -4,6 +4,7 @@ package org.fangcun.map
 class Navigation(plan: Journey, val destination: Place, val provider: Provider?,
                  val preference: RoutePreference = RoutePreference.DEFAULT,
                  advanceStops: Int = 2, alertRadius: Int = 0, val destinationRadius: Int = 0) {
+    internal var offlineRoads: OfflineRoads? = null
     internal var laneAtlas: LaneAtlas? = null
         set(value) {
             field = value
@@ -12,7 +13,7 @@ class Navigation(plan: Journey, val destination: Place, val provider: Provider?,
     var radiusReached = false
         private set
     val mode = plan.mode
-    val liveDriving get() = provider != null && mode == RouteMode.DRIVE
+    val liveDriving get() = journey.walkSource == WalkSource.ONLINE && provider != null && mode == RouteMode.DRIVE
     val autoTraffic get() = liveDriving && preference == RoutePreference.AVOID
     val autoReplan get() = transit == null && journey.walkSource != WalkSource.DIRECT &&
         (journey.walkSource == WalkSource.LOCAL || provider != null || mode.vehicle)

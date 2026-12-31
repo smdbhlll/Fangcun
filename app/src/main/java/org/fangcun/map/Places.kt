@@ -71,7 +71,7 @@ fun MainActivity.fieldView(prompt: String) = EditText(this).apply {
 
 fun MainActivity.searchContent(content: LinearLayout, body: LinearLayout) {
     val cities = page == Page.CITY
-    val provider = store.queryProvider?.takeUnless { cities }
+    val provider = store.queryProvider?.takeUnless { cities || field != Field.PLACE && roadSource == WalkSource.LOCAL }
     val prompt = when {
         cities -> "选择离线城市"
         field == Field.START -> "输入起点"
@@ -283,16 +283,26 @@ fun MainActivity.placeContent(body: LinearLayout) {
         gap()
         add(button("到这里", Icon.Route, true) { startPlanning(null, place) }, 0, WRAP, 1f)
     })
+    val cityRoads = app.cityMaps.graph?.contains(place.point) == true
     body.add(row().apply {
         add(button("直线指引", Icon.Compass, plain = true) {
             startPlanning(null, saved ?: place, RouteMode.WALK, WalkSource.DIRECT)
         }, 0, WRAP, 1f)
-        if (app.walkingMaps.area != null) {
+        if (cityRoads || app.walkingMaps.area != null) {
             gap()
             add(button("离线步行", Icon.Walk, plain = true) {
                 startPlanning(null, saved ?: place, RouteMode.WALK, WalkSource.LOCAL)
             }, 0, WRAP, 1f)
         }
+    })
+    if (cityRoads) body.add(row().apply {
+        add(button("离线骑行", Icon.Bike, plain = true) {
+            startPlanning(null, saved ?: place, RouteMode.BIKE, WalkSource.LOCAL)
+        }, 0, WRAP, 1f)
+        gap()
+        add(button("离线驾车", Icon.Car, plain = true) {
+            startPlanning(null, saved ?: place, RouteMode.DRIVE, WalkSource.LOCAL)
+        }, 0, WRAP, 1f)
     })
     val gates = network?.gatesAt(place.point).orEmpty()
     if (gates.isNotEmpty() || place.detail.startsWith("地铁 ·")) {

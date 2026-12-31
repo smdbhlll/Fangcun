@@ -12,16 +12,21 @@ import android.view.View
 import android.view.inputmethod.InputMethodManager
 import android.widget.*
 import androidx.activity.addCallback
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import java.util.concurrent.Executors
+import java.util.concurrent.Future
 import kotlin.math.abs
 
 enum class Page { HOME, CITY, SEARCH, PICK, PLACE, STATION, STARS, TOOLS, SATELLITES, STYLE, MEASURE, SETTINGS, ABOUT, PLAN, DETAILS, RIDE }
 enum class Field { PLACE, START, END }
 
 class MainActivity : Ui() {
+    internal val pickCityFile = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) app.cityMaps.importFile(uri)
+    }
     lateinit var store: Storage
     val prefs get() = store.prefs
     lateinit var map: MapCanvas
@@ -49,14 +54,27 @@ class MainActivity : Ui() {
     var destination: Place? = null
     var routeMode = RouteMode.TRANSIT
     var walkSource = WalkSource.ONLINE
+    var vehicleSource = WalkSource.ONLINE
+    val roadSource get() = when (routeMode) {
+        RouteMode.WALK -> walkSource
+        RouteMode.BIKE, RouteMode.DRIVE -> vehicleSource
+        else -> WalkSource.ONLINE
+    }
+    private val offlineMap get() = when {
+        Page.RIDE in stack -> app.ride?.journey?.walkSource == WalkSource.LOCAL
+        Page.PLAN in stack -> roadSource == WalkSource.LOCAL
+        else -> false
+    }
+    internal var plannedRoads: OfflineRoads? = null
     var destinationRadius = 0
-    val localWalk get() = routeMode == RouteMode.WALK && walkSource != WalkSource.ONLINE
     var routePreference = RoutePreference.DEFAULT
     var plans = emptyList<Journey>()
     var chosen = 0
     var routing = false
     var routeMessage = ""
     var routeRevision = 0
+        private set
+    internal var routeRequest: Future<*>? = null
     var resolvingWalk: Leg? = null
     var plannedProvider: Provider? = null
     @Volatile var searchRevision = 0
@@ -224,19 +242,23 @@ class MainActivity : Ui() {
         super.onStart()
         position.start()
         rides.attach()
-        app.walkingMaps.changed = ::refreshWalkingMap
-        refreshWalkingMap()
+        app.walkingMaps.changed = ::refreshOfflineMaps
+        app.cityMaps.changed = ::refreshOfflineMaps
+        refreshOfflineMaps()
     }
-    private fun refreshWalkingMap() {
+    private fun refreshOfflineMaps() {
         val maps = app.walkingMaps
-        val changed = map.walkArea !== maps.area
+        val cities = app.cityMaps
+        val changed = map.walkArea !== maps.area || map.cityGraph !== cities.graph
         map.walkArea = maps.area
+        map.cityGraph = cities.graph
         map.invalidate()
         when (page) {
             Page.STYLE -> render()
             Page.PLACE, Page.DETAILS -> if (changed) render()
-            Page.PLAN -> if (routeMode == RouteMode.WALK && walkSource == WalkSource.LOCAL) {
-                if (!maps.busy && (changed || maps.area == null)) calculate() else render()
+            Page.PLAN -> if (roadSource == WalkSource.LOCAL) {
+                val roads = app.offlineRoads(routeMode)
+                if (roads != plannedRoads || !roads.available) calculate() else render()
             }
             else -> Unit
         }
@@ -255,6 +277,7 @@ class MainActivity : Ui() {
     }
     override fun onStop() {
         app.walkingMaps.changed = null
+        app.cityMaps.changed = null
         app.changed = null
         position.stop()
         prefs.edit().putFloat("lat", map.center.lat.toFloat()).putFloat("lon", map.center.lon.toFloat())
@@ -319,8 +342,17 @@ class MainActivity : Ui() {
     fun hideKeyboard() {
         getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(stage.windowToken, 0)
     }
+    internal fun invalidateRoute() {
+        routeRevision++
+        routeRequest?.cancel(true)
+        routeRequest = null
+        plannedRoads = null
+    }
     fun show(next: Page) {
-        if (next == Page.HOME) stack.clear()
+        if (next == Page.HOME) {
+            stack.clear()
+            invalidateRoute()
+        }
         if (stack.lastOrNull() != next) stack.add(next)
         compact = false
         hudHidden = false
@@ -332,7 +364,7 @@ class MainActivity : Ui() {
             compact = false
             hudHidden = false
         } else if (stack.size > 1) {
-            if (page == Page.PLAN) routeRevision++
+            if (page == Page.PLAN) invalidateRoute()
             if (page == Page.MEASURE) points.clear()
             stack.removeAt(stack.lastIndex)
             if (page == Page.RIDE && app.ride == null) stack.removeAt(stack.lastIndex)
@@ -341,7 +373,9 @@ class MainActivity : Ui() {
             if (!moveTaskToBack(false)) finish()
             return
         }
-        if (page == Page.PLAN && (previous == Page.SETTINGS || plannedProvider != store.queryProvider)) {
+        if (page == Page.PLAN && (previous == Page.SETTINGS ||
+                roadSource == WalkSource.ONLINE && plannedProvider != store.queryProvider ||
+                roadSource == WalkSource.LOCAL && plannedRoads != app.offlineRoads(routeMode))) {
             calculate()
             return
         }
@@ -417,7 +451,7 @@ class MainActivity : Ui() {
         pickTitleLabel = null
         pickCoordLabel = null
         val fill = page == Page.SEARCH || page == Page.CITY || page == Page.SATELLITES
-        map.syncProvider(coveredByPanel = fill && !wide)
+        map.syncProvider(coveredByPanel = fill && !wide, offline = offlineMap)
         map.keepScreenOn = page == Page.RIDE
         if (page != rendered) {
             when (page) {

@@ -135,6 +135,7 @@ class RideControls(private val host: MainActivity) {
             host.toast("这条路线缺少道路轨迹，请重新规划")
             return
         }
+        trip.offlineRoads = host.plannedRoads
         if (plan.driving) trip.laneAtlas = host.driveLanes.atlasFor(plan)
         app.pending = trip
         starting = true
@@ -278,7 +279,7 @@ class RideControls(private val host: MainActivity) {
         val next = trip.nextLine
         val title = when {
             trip.journey.walkSource == WalkSource.DIRECT -> "直线指引"
-            trip.journey.walkSource == WalkSource.LOCAL -> "离线步行"
+            trip.journey.walkSource == WalkSource.LOCAL -> "离线${road.mode.label}"
             road.mode.vehicle -> road.mode.label + "导航"
             next != null -> "步行至${road.target}"
             else -> "步行导航"

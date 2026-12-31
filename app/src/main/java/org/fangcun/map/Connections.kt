@@ -80,15 +80,16 @@ internal fun Journey.withWalk(index: Int, street: Leg): Journey {
 internal fun MainActivity.refineWalk(plan: Journey, index: Int, local: Boolean = false) {
     if (resolvingWalk != null) return toast("请等待当前步行查询完成")
     val walk = plan.legs[index]
-    val area = app.walkingMaps.area
+    val roads = if (local) app.offlineRoads(RouteMode.WALK) else null
     resolvingWalk = walk
     render()
     worker.execute {
         val result = runCatching {
             val start = Place(walk.from, walk.walkStart)
             val end = Place(walk.to, walk.walkEnd)
-            val street = if (local) requireNotNull(area).route(start, end, prefs.getBoolean("avoidSteps", false))
-                else Osrm.routes(start, end, RouteMode.WALK).first()
+            val street = if (roads != null) {
+                roads.route(start, end, RouteMode.WALK, RoutePreference.SHORT, prefs.getBoolean("avoidSteps", false))
+            } else Osrm.routes(start, end, RouteMode.WALK).first()
             plan.withWalk(index, street.legs.single())
         }
         runOnUiThread {

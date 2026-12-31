@@ -39,6 +39,10 @@ class TrafficTest {
             assertFalse(Navigation(plan, end, provider).autoTraffic)
         }
         assertFalse(Navigation(plan, end, null, RoutePreference.AVOID).autoTraffic)
+        val offline = Navigation(plan.copy(walkSource = WalkSource.LOCAL), end, Provider.AMAP, RoutePreference.AVOID)
+        assertTrue(offline.autoReplan)
+        assertFalse(offline.liveDriving)
+        assertFalse(offline.autoTraffic)
     }
 
     @Test fun offlineParkingIsBoundedAndSupportsUnnamedLots() {

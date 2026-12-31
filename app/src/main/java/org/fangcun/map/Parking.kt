@@ -64,7 +64,9 @@ internal fun MainActivity.parkingTools(point: Point? = null) {
 }
 
 internal fun MainActivity.findParking(center: Point, asDestination: Boolean = false) {
-    val provider = store.queryProvider
+    val provider = store.queryProvider?.takeUnless {
+        asDestination && roadSource == WalkSource.LOCAL || app.ride?.journey?.walkSource == WalkSource.LOCAL
+    }
     val progress = AlertDialog.Builder(dialogContext()).setMessage("正在查找附近停车场…")
         .setNegativeButton("取消", null).show().styleDialog()
     worker.execute {

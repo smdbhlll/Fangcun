@@ -13,8 +13,11 @@ import kotlin.math.roundToInt
 fun MainActivity.startPlanning(start: Place?, end: Place?, mode: RouteMode? = null, source: WalkSource? = null) {
     destinationRadius = 0
     val maps = app.walkingMaps
-    val offline = !tiles && store.provider == null && (maps.area != null || maps.busy)
-    walkSource = source ?: if (offline) WalkSource.LOCAL else WalkSource.ONLINE
+    val cities = app.cityMaps
+    val offline = !tiles && store.provider == null
+    val cityOffline = offline && (cities.graph != null || cities.busy)
+    vehicleSource = if (source == WalkSource.LOCAL || cityOffline) WalkSource.LOCAL else WalkSource.ONLINE
+    walkSource = source ?: if (cityOffline || offline && (maps.area != null || maps.busy)) WalkSource.LOCAL else WalkSource.ONLINE
     waitingForOrigin = start == null
     origin = start
     destination = end
@@ -52,7 +55,8 @@ fun MainActivity.calculate() {
         waitingForOrigin = origin == null
     }
     resolvingWalk = null
-    val token = ++routeRevision
+    invalidateRoute()
+    val token = routeRevision
     routeMessage = ""
     compact = false
     expanded.clear()
@@ -63,31 +67,36 @@ fun MainActivity.calculate() {
     val start = origin
     val end = destination
     val data = network
-    val provider = store.queryProvider
-    plannedProvider = provider
     val mode = routeMode
-    val source = if (localWalk) walkSource else WalkSource.ONLINE
-    val area = app.walkingMaps.area
-    val avoidSteps = prefs.getBoolean("avoidSteps", false)
+    val source = roadSource
+    val provider = if (source == WalkSource.ONLINE) store.queryProvider else null
+    plannedProvider = provider
+    val roads = if (source == WalkSource.LOCAL) app.offlineRoads(mode) else null
+    plannedRoads = roads
+    val avoidSteps = mode == RouteMode.WALK && prefs.getBoolean("avoidSteps", false)
     val saved = prefs.getString("preference_$mode", null)
-    val preference = mode.preferences.firstOrNull { it.name == saved && (it != RoutePreference.AVOID || provider != null) } ?: RoutePreference.DEFAULT
+    val preference = if (roads != null && mode == RouteMode.WALK) RoutePreference.SHORT else
+        mode.preferences.firstOrNull { it.name == saved && (it != RoutePreference.AVOID || provider != null) } ?: RoutePreference.DEFAULT
     routePreference = preference
     val region = start?.resolvedRegion(data?.regions)?.city.orEmpty().ifBlank { end?.city.orEmpty() }.ifBlank { city }
     when {
         needsBikeKey || start == null || end == null -> routeMessage = ""
-        source == WalkSource.LOCAL && area == null -> routeMessage = if (app.walkingMaps.busy)
-            "正在读取步行路网…" else "请先下载起终点附近的步行路网"
+        roads != null && !roads.available -> routeMessage = when {
+            app.cityMaps.busy || mode == RouteMode.WALK && app.walkingMaps.busy -> "正在读取离线路网…"
+            mode == RouteMode.WALK -> "请先下载城市离线地图或起终点附近的步行路网"
+            else -> "请先下载城市离线地图"
+        }
         start.point.distanceTo(end.point) < 20 -> routeMessage = "起终点很近，请重新选点"
         provider == null && mode == RouteMode.TRANSIT && data == null -> routeMessage = "正在载入离线交通数据…"
         else -> routing = true
     }
     render()
     if (!routing || start == null || end == null) return
-    worker.execute {
+    routeRequest = worker.submit {
         val result = runCatching {
             when {
                 source == WalkSource.DIRECT -> listOf(directWalk(start, end))
-                source == WalkSource.LOCAL -> listOf(requireNotNull(area).route(start, end, avoidSteps))
+                roads != null -> listOf(roads.route(start, end, mode, preference, avoidSteps))
                 mode != RouteMode.TRANSIT -> store.roadRoutes(provider, start, end, mode, preference)
                 provider != null -> store.online(provider).routes(start, end, region, mode, preference)
                 else -> data!!.routes(start, end, preference)
@@ -175,18 +184,26 @@ private fun MainActivity.selectPreference(preference: RoutePreference) {
 }
 
 private fun MainActivity.routeOptions(body: LinearLayout) {
-    val bike = if (prefs.getBoolean("electricBike", false)) RouteMode.EBIKE else RouteMode.BIKE
+    val bike = when {
+        routeMode.cycling -> routeMode
+        vehicleSource == WalkSource.LOCAL -> RouteMode.BIKE
+        prefs.getBoolean("electricBike", false) -> RouteMode.EBIKE
+        else -> RouteMode.BIKE
+    }
     val modes = listOf(RouteMode.TRANSIT, RouteMode.WALK, bike, RouteMode.DRIVE)
     body.options(listOf("公交地铁", "步行", "骑行", "驾车"), modes.indexOf(routeMode)) { selectMode(modes[it]) }
     body.gap(6)
-    if (routeMode == RouteMode.WALK) {
-        body.options(WalkSource.entries.map { it.label }, walkSource.ordinal) {
-            walkSource = WalkSource.entries[it]
+    if (routeMode == RouteMode.WALK || routeMode == RouteMode.DRIVE || routeMode == RouteMode.BIKE) {
+        val sources = if (routeMode == RouteMode.WALK) WalkSource.entries else listOf(WalkSource.ONLINE, WalkSource.LOCAL)
+        body.options(sources.map { it.label }, sources.indexOf(roadSource)) {
+            val source = sources[it]
+            walkSource = source
+            if (source != WalkSource.DIRECT) vehicleSource = source
             calculate()
         }
-        if (walkSource == WalkSource.DIRECT) return
+        if (roadSource == WalkSource.DIRECT) return
         body.gap(6)
-        if (walkSource == WalkSource.LOCAL) {
+        if (routeMode == RouteMode.WALK && roadSource == WalkSource.LOCAL) {
             body.options(listOf("最短步道", "避开台阶"), if (prefs.getBoolean("avoidSteps", false)) 1 else 0) {
                 prefs.edit().putBoolean("avoidSteps", it == 1).apply()
                 calculate()
@@ -316,7 +333,7 @@ fun MainActivity.planFooter(container: LinearLayout) {
 fun MainActivity.planContent(body: LinearLayout) {
     if (compactBar(body)) return
     val serviceCaption = when {
-        localWalk -> walkSource.label
+        roadSource != WalkSource.ONLINE -> roadSource.label
         needsBikeKey -> "电动车"
         plannedProvider != null -> plannedProvider!!.label
         routeMode == RouteMode.TRANSIT -> "离线估算"
@@ -449,10 +466,12 @@ fun MainActivity.planContent(body: LinearLayout) {
             destination?.let { findParking(it.point, asDestination = true) }
         }
     }
-    if (!localWalk && plans.size == 1 && routePreference != RoutePreference.DEFAULT) body.note("当前仅有一条可选路线。")
+    if (roadSource == WalkSource.ONLINE && plans.size == 1 && routePreference != RoutePreference.DEFAULT) body.note("当前仅有一条可选路线。")
     if (plans.isNotEmpty() && plans[chosen].note.isNotBlank()) body.note(plans[chosen].note)
-    if (localWalk) {
-        if (walkSource == WalkSource.LOCAL) offlineEntry(body)
+    if (roadSource == WalkSource.DIRECT) return
+    if (roadSource == WalkSource.LOCAL) {
+        cityEntry(body)
+        if (routeMode == RouteMode.WALK) offlineEntry(body)
         return
     }
     val service = store.queryProvider?.label ?: if (routeMode == RouteMode.TRANSIT) "离线换乘" else "OSRM 在线${routeMode.label}"
@@ -547,7 +566,9 @@ fun MainActivity.detailsContent(body: LinearLayout) {
             if (plan.walkSource != WalkSource.DIRECT && leg.straightLine && leg.walkStart.distanceTo(leg.walkEnd) >= 20) {
                 val caption = if (resolvingWalk === leg) "查询步行道路中…" else "按道路规划这段步行"
                 entry(Icon.Walk, caption, "向 OSRM 发送本段起终点") { refineWalk(plan, index) }
-                if (app.walkingMaps.area != null) entry(Icon.Walk, "使用离线路网接驳") { refineWalk(plan, index, true) }
+                if (app.offlineRoads(RouteMode.WALK).available) {
+                    entry(Icon.Walk, "使用离线路网接驳") { refineWalk(plan, index, true) }
+                }
             }
             if (leg.instructions.isNotEmpty()) {
                 val collapsible = leg.instructions.size > 5
@@ -616,7 +637,7 @@ fun MainActivity.detailsContent(body: LinearLayout) {
                 }
                 appendLine(plan.note)
                 append("方寸 · ${plan.source}")
-                if (plan.walkSource == WalkSource.LOCAL || !localWalk && store.queryProvider == null) {
+                if (plan.walkSource == WalkSource.LOCAL || plan.walkSource == WalkSource.ONLINE && plannedProvider == null) {
                     append(" · © OpenStreetMap 贡献者")
                 }
             }

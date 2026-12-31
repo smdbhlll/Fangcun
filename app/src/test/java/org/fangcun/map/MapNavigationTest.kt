@@ -51,6 +51,17 @@ class MapNavigationTest {
     private val crossing = """{"nodes":[1,2],"geometry":[{"lat":40,"lon":116},{"lat":40,"lon":116.002}],
         "tags":{"highway":"footway","oneway:foot":"yes"}}"""
 
+    @Test fun aWalkingDownloadCannotSubstituteForACityVehicleNetwork() {
+        val roads = OfflineRoads(null, area(crossing))
+        val walk = roads.route(start, end, RouteMode.WALK, RoutePreference.SHORT, false)
+        assertEquals(WalkSource.LOCAL, walk.walkSource)
+        for (mode in listOf(RouteMode.DRIVE, RouteMode.BIKE)) {
+            assertThrows(IllegalArgumentException::class.java) {
+                roads.route(start, end, mode, RoutePreference.SHORT, false)
+            }
+        }
+    }
+
     @Test fun projectedEndpointsOnOneEdgeRespectPedestrianDirection() {
         val graph = area(crossing)
         val a = Place("甲", Point(40.0, 116.0004))
