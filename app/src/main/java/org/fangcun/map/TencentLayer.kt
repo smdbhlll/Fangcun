@@ -65,8 +65,12 @@ internal class TencentLayer(host: FrameLayout, redraw: () -> Unit, status: (Stri
         done(true)
     }
     override fun traffic(enabled: Boolean) { map.setTrafficEnabled(enabled) }
-    override fun theme(dark: Boolean) {
-        map.mapType = if (dark) TencentMap.MAP_TYPE_DARK else TencentMap.MAP_TYPE_NORMAL
+    override fun theme(dark: Boolean, satellite: Boolean) {
+        map.mapType = when {
+            satellite -> TencentMap.MAP_TYPE_SATELLITE
+            dark -> TencentMap.MAP_TYPE_DARK
+            else -> TencentMap.MAP_TYPE_NORMAL
+        }
     }
     override fun logo(left: Int, bottom: Int) {
         map.uiSettings.setLogoPositionWithMargin(TencentMapOptions.LOGO_POSITION_BOTTOM_LEFT, 0, bottom, left, 0)

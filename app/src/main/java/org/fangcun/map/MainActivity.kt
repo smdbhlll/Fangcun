@@ -39,12 +39,16 @@ class MainActivity : Ui() {
     var field = Field.PLACE
     var query = ""
     var selected: Place? = null
+    var favoriteGroup: String? = null
     val searchOrigin: Point? get() = position.current
     var refreshSearch: (() -> Unit)? = null
     var origin: Place? = null
     var waitingForOrigin = false
     var destination: Place? = null
     var routeMode = RouteMode.TRANSIT
+    var walkSource = WalkSource.ONLINE
+    var destinationRadius = 0
+    val localWalk get() = routeMode == RouteMode.WALK && walkSource != WalkSource.ONLINE
     var routePreference = RoutePreference.DEFAULT
     var plans = emptyList<Journey>()
     var chosen = 0
@@ -158,6 +162,9 @@ class MainActivity : Ui() {
         styleMap()
         if (app.ride != null) stack.add(Page.RIDE)
         render()
+        if (savedInstanceState == null && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) {
+            receiveLocation(intent)
+        }
         worker.execute {
             val result = runCatching { Transit(applicationContext) }.getOrNull()
             runOnUiThread {
@@ -188,6 +195,10 @@ class MainActivity : Ui() {
             isAppearanceLightStatusBars = !dark
             isAppearanceLightNavigationBars = !dark
         }
+        map.terrain = tiles && prefs.getBoolean("terrain", false)
+        map.satellite = prefs.getBoolean("satellite", false)
+        map.showParked = prefs.getBoolean("showParked", true)
+        map.showFavoriteNames = prefs.getInt("markers", 2) == 2
         map.showTraffic = prefs.getBoolean("traffic", false)
         map.style(tiles, lines, dense, dark, cacheLimit)
     }
@@ -204,11 +215,28 @@ class MainActivity : Ui() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         if (intent.action == RideNotification.OPEN && app.ride != null) show(Page.RIDE)
+        else receiveLocation(intent)
     }
     override fun onStart() {
         super.onStart()
         position.start()
         rides.attach()
+        app.walkingMaps.changed = ::refreshWalkingMap
+        refreshWalkingMap()
+    }
+    private fun refreshWalkingMap() {
+        val maps = app.walkingMaps
+        val changed = map.walkArea !== maps.area
+        map.walkArea = maps.area
+        map.invalidate()
+        when (page) {
+            Page.STYLE -> render()
+            Page.PLACE, Page.DETAILS -> if (changed) render()
+            Page.PLAN -> if (routeMode == RouteMode.WALK && walkSource == WalkSource.LOCAL) {
+                if (!maps.busy && (changed || maps.area == null)) calculate() else render()
+            }
+            else -> Unit
+        }
     }
     override fun onResume() {
         super.onResume()
@@ -223,6 +251,7 @@ class MainActivity : Ui() {
         if (level >= TRIM_MEMORY_UI_HIDDEN) map.lowMemory()
     }
     override fun onStop() {
+        app.walkingMaps.changed = null
         app.changed = null
         position.stop()
         prefs.edit().putFloat("lat", map.center.lat.toFloat()).putFloat("lon", map.center.lon.toFloat())
@@ -325,6 +354,12 @@ class MainActivity : Ui() {
         fitRoute()
     }
     fun overlays() {
+        map.destinationRadius = when (page) {
+            Page.RIDE -> app.ride?.destinationRadius ?: 0
+            Page.PLAN, Page.DETAILS -> destinationRadius
+            else -> 0
+        }
+        map.radiusCenter = if (page == Page.RIDE) app.ride?.destination?.point else destination?.point
         map.measuring = page == Page.MEASURE
         map.picking = page == Page.PICK
         map.stalePosition = position.current == null
@@ -333,7 +368,8 @@ class MainActivity : Ui() {
         val alts = if (page == Page.PLAN && plans.size > 1) {
             plans.mapIndexedNotNull { idx, plan -> if (idx != chosen) idx to plan else null }
         } else emptyList()
-        map.overlays(position.marker, if (page == Page.PLACE) selected else null, store.favorites, journey, points, alts)
+        map.overlays(position.marker, if (page == Page.PLACE) selected else null, if (prefs.getInt("markers", 2) == 0) emptyList() else store.favorites,
+            journey, points, alts)
     }
     private fun addMeasure(p: Point) {
         points.add(p)

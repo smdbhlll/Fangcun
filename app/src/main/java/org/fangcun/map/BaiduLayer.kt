@@ -45,11 +45,13 @@ internal class BaiduLayer(host: FrameLayout, redraw: () -> Unit, status: (String
     }
     override fun clearCache(done: (Boolean) -> Unit) {
         map.cleanCache(BaiduMap.MAP_TYPE_NORMAL)
+        map.cleanCache(BaiduMap.MAP_TYPE_SATELLITE)
         done(true)
     }
     override fun traffic(enabled: Boolean) { map.setTrafficEnabled(enabled) }
-    override fun theme(dark: Boolean) {
-        map.setMapThemeMode(if (dark) BMThemeMode.MapThemeModeDark else BMThemeMode.MapThemeModeDefault)
+    override fun theme(dark: Boolean, satellite: Boolean) {
+        map.mapType = if (satellite) BaiduMap.MAP_TYPE_SATELLITE else BaiduMap.MAP_TYPE_NORMAL
+        map.setMapThemeMode(if (dark && !satellite) BMThemeMode.MapThemeModeDark else BMThemeMode.MapThemeModeDefault)
     }
     override fun logo(left: Int, bottom: Int) = view.setPadding(left, 0, 0, bottom)
     override fun move(point: Point, zoom: Float, bearing: Float) {

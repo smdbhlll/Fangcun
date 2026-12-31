@@ -1,6 +1,5 @@
 package org.fangcun.map
 
-import android.app.AlertDialog
 import android.content.Intent
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
@@ -78,7 +77,7 @@ fun MainActivity.searchContent(content: LinearLayout, body: LinearLayout) {
         field == Field.START -> "输入起点"
         field == Field.END -> "输入终点"
         provider != null -> "搜索地点 · ${provider.label}"
-        else -> "地点、站名或纬度,经度"
+        else -> "地点、坐标或地图链接"
     }
     val edit = fieldView(prompt)
     edit.setText(query)
@@ -118,7 +117,7 @@ fun MainActivity.searchContent(content: LinearLayout, body: LinearLayout) {
             })
             if (store.favorites.isNotEmpty()) {
                 body.note("我的收藏")
-                store.favorites.take(6).forEach { p -> body.entry(Icon.Star, p.name, p.detail, p.city) { choose(p) } }
+                store.favorites.take(6).forEach { p -> body.entry(p.marker.icon, p.name, p.marker.group.ifBlank { p.detail }, p.city, iconColor = p.marker.color) { choose(p) } }
             }
             if (store.history.isNotEmpty()) {
                 body.add(row().apply {
@@ -159,8 +158,9 @@ fun MainActivity.searchContent(content: LinearLayout, body: LinearLayout) {
     }
     fun lookup(immediate: Boolean = false) {
         val input = query.trim()
-        val coordinate = parseCoordinate(input)
-        val online = provider != null && coordinate == null
+        val link = !cities && containsMapLink(input)
+        val coordinate = if (link) sharedPlace(input) else parseCoordinate(input)
+        val online = provider != null && coordinate == null && !link
         if (online && (onlineStarted || (onlineResults != null && onlineError == null))) return
         val index = ++searchRevision
         val data = network
@@ -191,6 +191,7 @@ fun MainActivity.searchContent(content: LinearLayout, body: LinearLayout) {
                             store.online(provider).search(input, center, region)
                         }
                         coordinate != null -> listOf(coordinate)
+                        link -> error("链接缺少可用坐标，请粘贴完整的地点链接或经纬度。")
                         input == "停车场" -> localParking(assets.open("transit/parking.tsv").bufferedReader(), center)
                             .sortedBy { center.distanceTo(it.point) }.take(20)
                         input.isEmpty() -> data?.search("", center, 8).orEmpty().filter { center.distanceTo(it.point) < 15000 }
@@ -266,14 +267,7 @@ fun MainActivity.placeContent(body: LinearLayout) {
     body.note("WGS84   " + place.point.coords())
     body.add(row().apply {
         add(button(if (saved != null) "已收藏" else "收藏", Icon.Star, plain = true) {
-            val name = fieldView("收藏名称").apply { setText(saved?.name ?: place.name); selectAll() }
-            val dialog = AlertDialog.Builder(dialogContext()).setTitle("收藏地点").setView(paddedInput(name))
-                .setPositiveButton("保存") { _, _ ->
-                    store.saveFavorite(place.copy(name = name.text.toString().trim().ifEmpty { place.name }))
-                    render()
-                }.setNegativeButton("取消", null)
-            if (saved != null) dialog.setNeutralButton("取消收藏") { _, _ -> store.saveFavorite(saved, true); render() }
-            dialog.show().styleDialog(destructiveNeutral = saved != null)
+            editFavorite(place)
         }, 0, WRAP, 1f)
         add(button("分享", Icon.Share, plain = true) {
             val p = place.point
@@ -288,6 +282,17 @@ fun MainActivity.placeContent(body: LinearLayout) {
         add(button("从这里出发") { startPlanning(place, null) }, 0, WRAP, 1f)
         gap()
         add(button("到这里", Icon.Route, true) { startPlanning(null, place) }, 0, WRAP, 1f)
+    })
+    body.add(row().apply {
+        add(button("直线指引", Icon.Compass, plain = true) {
+            startPlanning(null, saved ?: place, RouteMode.WALK, WalkSource.DIRECT)
+        }, 0, WRAP, 1f)
+        if (app.walkingMaps.area != null) {
+            gap()
+            add(button("离线步行", Icon.Walk, plain = true) {
+                startPlanning(null, saved ?: place, RouteMode.WALK, WalkSource.LOCAL)
+            }, 0, WRAP, 1f)
+        }
     })
     body.entry(Icon.Car, "停车场与停车位置") { parkingTools(place.point) }
     val gates = network?.gatesAt(place.point).orEmpty()

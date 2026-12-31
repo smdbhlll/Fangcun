@@ -196,11 +196,11 @@ abstract class Ui : ComponentActivity() {
         add(label(text, 13, secondary).apply { pad(4, 9) })
     }
     fun LinearLayout.entry(icon: Icon, title: String, detail: String = "", end: String = "",
-                           selected: Boolean = false, onLongPress: (() -> Unit)? = null, action: () -> Unit) {
+                           selected: Boolean = false, iconColor: Int = accent, onLongPress: (() -> Unit)? = null, action: () -> Unit) {
         add(row().apply {
             pad(4, 9)
             minimumHeight = dp(53)
-            add(glyph(icon, accent, 21), dp(26), dp(32))
+            add(glyph(icon, iconColor, 21), dp(26), dp(32))
             gap(10)
             add(col().apply {
                 add(label(title, 16, ink, true).oneLine())

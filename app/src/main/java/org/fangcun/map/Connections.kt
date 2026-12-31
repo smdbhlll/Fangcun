@@ -55,27 +55,40 @@ internal val Leg.walkStart get() = exit?.point ?: path.first()
 internal val Leg.walkEnd get() = entrance?.point ?: path.last()
 
 internal fun Journey.withWalk(index: Int, street: Leg): Journey {
+    val local = street.accessStart != null
     val old = legs[index]
     require(old.straightLine && street.mode == Mode.WALK && street.path.size >= 2)
-    val gap = old.path.first().distanceTo(street.path.first()) + old.path.last().distanceTo(street.path.last())
+    // A local route already includes the gaps between its projected points and the entrances.
+    val start = street.accessStart ?: street.path.first()
+    val end = street.accessEnd ?: street.path.last()
+    val gap = old.path.first().distanceTo(start) + old.path.last().distanceTo(end)
     val improved = street.copy(from = old.from, to = old.to, title = old.title, entrance = old.entrance, exit = old.exit,
         meters = street.meters + gap, minutes = street.minutes + (gap + 74) / 75,
         instructions = listOfNotNull(old.exit?.let { "从${it.name}出站" }) + street.instructions +
             listOfNotNull(old.entrance?.let { "从${it.name}进站" }))
     val delta = improved.minutes - old.minutes
+    val sourceName = when {
+        local && "OSRM" in source || !local && "离线路网" in source -> "离线路网和 OSRM"
+        local -> "离线路网"
+        else -> "OSRM"
+    }
     return copy(legs = legs.toMutableList().apply { set(index, improved) }, minutes = minutes + delta,
-        durationSeconds = durationSeconds + delta * 60, source = "离线换乘 · OSRM 步行",
-        note = "道路接驳由 OSRM 提供，未规划路段和站内距离按直线估算。出入口请以现场为准。")
+        durationSeconds = durationSeconds + delta * 60, source = "离线换乘 · $sourceName 步行",
+        note = "道路接驳由 $sourceName 提供，未规划路段和站内距离按直线估算。出入口请以现场为准。")
 }
 
-internal fun MainActivity.refineWalk(plan: Journey, index: Int) {
+internal fun MainActivity.refineWalk(plan: Journey, index: Int, local: Boolean = false) {
     if (resolvingWalk != null) return toast("请等待当前步行查询完成")
     val walk = plan.legs[index]
+    val area = app.walkingMaps.area
     resolvingWalk = walk
     render()
     worker.execute {
         val result = runCatching {
-            val street = Osrm.routes(Place(walk.from, walk.walkStart), Place(walk.to, walk.walkEnd), RouteMode.WALK).first()
+            val start = Place(walk.from, walk.walkStart)
+            val end = Place(walk.to, walk.walkEnd)
+            val street = if (local) requireNotNull(area).route(start, end, prefs.getBoolean("avoidSteps", false))
+                else Osrm.routes(start, end, RouteMode.WALK).first()
             plan.withWalk(index, street.legs.single())
         }
         runOnUiThread {
@@ -86,7 +99,11 @@ internal fun MainActivity.refineWalk(plan: Journey, index: Int) {
                 plans = plans.toMutableList().apply { set(chosen, updated) }
                 map.fit(updated.legs[index].path)
             }.onFailure {
-                toast(if (it is Osrm.Cooldown) "请在${(it.delayMillis + 999) / 1000}秒后重试" else "查询失败，保留直线估算")
+                toast(when {
+                    it is Osrm.Cooldown -> "请在${(it.delayMillis + 999) / 1000}秒后重试"
+                    local -> it.message ?: "离线步行规划失败"
+                    else -> "查询失败，保留直线估算"
+                })
             }
             render()
         }

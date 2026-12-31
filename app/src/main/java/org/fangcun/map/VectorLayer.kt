@@ -28,6 +28,7 @@ internal abstract class VectorLayer(protected val host: FrameLayout, private val
         private set
     private var appliedTraffic = false
     private var appliedDark: Boolean? = null
+    private var appliedSatellite = false
     private var logoLeft = -1
     private var logoBottom = -1
     private var moveRequested = true
@@ -44,7 +45,7 @@ internal abstract class VectorLayer(protected val host: FrameLayout, private val
     protected abstract fun onPause()
     protected abstract fun destroy()
     protected abstract fun traffic(enabled: Boolean)
-    protected abstract fun theme(dark: Boolean)
+    protected abstract fun theme(dark: Boolean, satellite: Boolean)
     protected abstract fun logo(left: Int, bottom: Int)
     protected abstract fun move(point: Point, zoom: Float, bearing: Float)
     protected abstract fun sample(pixel: Pixel): Point?
@@ -154,10 +155,11 @@ internal abstract class VectorLayer(protected val host: FrameLayout, private val
     }
 
     /** Consume only the last callback in a display frame. Calibrate SDK pixel scale once per layout. */
-    fun sync(frame: MapFrame, bounds: RectF, dark: Boolean, showTraffic: Boolean, gesture: (MapFrame) -> Unit): MapFrame {
+    fun sync(frame: MapFrame, bounds: RectF, dark: Boolean, satellite: Boolean, showTraffic: Boolean, gesture: (MapFrame) -> Unit): MapFrame {
         if (!resumed || !initialized || view.width != frame.width || view.height != frame.height) return frame
-        if (appliedDark != dark) {
-            theme(dark)
+        if (appliedDark != dark || appliedSatellite != satellite) {
+            theme(dark, satellite)
+            appliedSatellite = satellite
             appliedDark = dark
         }
         if (appliedTraffic != showTraffic) {

@@ -15,6 +15,7 @@ import java.util.concurrent.Executors
 
 /** One trip per app process. Location subscriptions and controls run on the main looper. */
 class Fangcun : Application() {
+    internal val walkingMaps by lazy { WalkingMaps(this) }
     val positions by lazy { LocationFeed(this) }
     var pending: Navigation? = null
     var ride: Navigation? = null
@@ -62,7 +63,14 @@ class RideService : Service() {
             mode == RouteMode.DRIVE && it.hasSpeed() && it.speed >= 3f && it.hasBearing() &&
                 it.bearing.isFinite() && (!it.hasBearingAccuracy() || it.bearingAccuracyDegrees <= 30f)
         }?.bearing
+        val wasReached = radiusReached
         update(fix?.point(), fix?.accuracy ?: Float.MAX_VALUE, SystemClock.elapsedRealtime(), course)
+        if (!wasReached && radiusReached) {
+            val message = "已进入「${destination.name}」周围 ${distance(destinationRadius)} 范围"
+            notification.arrival(message)
+            if (!finished) speech?.announce(message)
+            Toast.makeText(this@RideService, message, Toast.LENGTH_LONG).show()
+        }
     }
 
     private val location: (Location?) -> Unit = { fix ->
@@ -76,7 +84,8 @@ class RideService : Service() {
         }
         if (trip != null && phase == RoadPhase.OFF_ROUTE) {
             if (trip.autoReplan && !trip.replanning &&
-                storage.queryProvider == trip.provider && SystemClock.elapsedRealtime() >= nextAutoReplan) replan(trip)
+                (trip.journey.walkSource == WalkSource.LOCAL || storage.queryProvider == trip.provider) &&
+                SystemClock.elapsedRealtime() >= nextAutoReplan) replan(trip)
         } else if (trip != null && !checkingTraffic && !trip.replanning && trip.autoTraffic && phase == RoadPhase.MOVING &&
             SystemClock.elapsedRealtime() >= nextTraffic && (trip.road?.state?.remaining ?: 0) > 300) {
             replan(trip, traffic = true)
@@ -134,6 +143,8 @@ class RideService : Service() {
         val fix = app.positions.last?.takeIf { it.ageMillis() < 15000 && it.accuracy <= 40 } ?: return
         val from = fix.point().myLocation()
         val provider = trip.provider
+        val plan = trip.journey
+        val area = app.walkingMaps.area
         val request = ++replanId
         checkingTraffic = traffic
         if (!traffic) nextAutoReplan = SystemClock.elapsedRealtime() + 30000
@@ -142,7 +153,8 @@ class RideService : Service() {
         app.changed?.invoke()
         worker.execute {
             val result = runCatching {
-                storage.roadRoutes(provider, from, trip.destination, trip.mode, trip.preference).firstOrNull()
+                if (plan.walkSource == WalkSource.LOCAL) area?.route(from, trip.destination, plan.avoidSteps)
+                else storage.roadRoutes(provider, from, trip.destination, trip.mode, trip.preference).firstOrNull()
             }
             main.post {
                 if (request != replanId || app.ride !== trip) return@post
@@ -239,6 +251,7 @@ class RideService : Service() {
         worker.shutdownNow()
         main.removeCallbacksAndMessages(null)
         app.positions.unsubscribe(location)
+        getSystemService(NotificationManager::class.java).cancel(RideNotification.ARRIVAL)
         speech?.close()
         app.speechStatus = "连接耳机后自动播报"
         app.ride = null

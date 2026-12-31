@@ -14,13 +14,13 @@ import java.net.URL
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 
-internal data class Tile(val z: Int, val x: Int, val y: Int) {
-    fun parent(levels: Int) = Tile(z - levels, x shr levels, y shr levels)
+internal data class Tile(val z: Int, val x: Int, val y: Int, val terrain: Boolean = false) {
+    fun parent(levels: Int) = Tile(z - levels, x shr levels, y shr levels, terrain)
 }
 
 /** Keep the map cache private: Android's global HTTP cache would also cache API queries. */
 internal class MapTiles(context: Context, private val refresh: (Long) -> Unit) {
-    private val userAgent = "FangcunMap (Android; " + context.packageName + ")"
+    private val userAgent = "Fangcun/1.2.0 (Android; " + context.packageName + "; https://github.com/smdbhlll/Fangcun)"
     private val reader = Executors.newSingleThreadExecutor()
     private val downloads = Executors.newFixedThreadPool(3)
     private val downloading = ConcurrentHashMap.newKeySet<Tile>()
@@ -120,7 +120,8 @@ internal class MapTiles(context: Context, private val refresh: (Long) -> Unit) {
     }
 
     private fun fetch(key: Tile, cached: TileEntry?): TileEntry? {
-        val url = URL("https://tile.openstreetmap.org/${key.z}/${key.x}/${key.y}.png")
+        val server = if (key.terrain) "a.tile.opentopomap.org" else "tile.openstreetmap.org"
+        val url = URL("https://$server/${key.z}/${key.x}/${key.y}.png")
         val connection = url.openConnection() as HttpURLConnection
         try {
             connection.connectTimeout = 5000
@@ -195,7 +196,7 @@ private class TileDirectory(private val dir: File) {
     private var indexed = false
     private val sizes = LinkedHashMap<File, Long>(256, 0.75f, true)
 
-    private fun file(key: Tile) = File(dir, "${key.z}_${key.x}_${key.y}")
+    private fun file(key: Tile) = File(dir, (if (key.terrain) "topo_" else "") + "${key.z}_${key.x}_${key.y}")
 
     private fun index() {
         if (indexed) return

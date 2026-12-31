@@ -25,24 +25,7 @@ private val Provider.androidKeyName get() = if (this == Provider.BAIDU) "Android
 
 fun MainActivity.toolsContent(body: LinearLayout) {
     when (page) {
-        Page.STARS -> {
-            header(body, "收藏")
-            if (store.favorites.isEmpty()) body.note("搜索地点或长按地图，点「收藏」保存常用地点。")
-            else body.note("点按查看位置，长按可重命名或取消收藏。")
-            for (place in store.favorites) body.entry(Icon.Star, place.name, place.detail, place.city, onLongPress = {
-                val name = fieldView("收藏名称").apply { setText(place.name); selectAll() }
-                AlertDialog.Builder(dialogContext()).setTitle("管理收藏").setView(paddedInput(name))
-                    .setPositiveButton("保存") { _, _ ->
-                        store.saveFavorite(place.copy(name = name.text.toString().trim().ifEmpty { place.name }))
-                        render()
-                    }
-                    .setNeutralButton("取消收藏") { _, _ ->
-                        store.saveFavorite(place, true)
-                        render()
-                    }
-                    .setNegativeButton("取消", null).show().styleDialog(destructiveNeutral = true)
-            }) { select(place) }
-        }
+        Page.STARS -> favoriteList(body)
         Page.TOOLS -> {
             header(body, "工具")
             body.entry(Icon.Locate, "卫星检测", "定位来源、北斗和卫星信号强度") { show(Page.SATELLITES) }
@@ -71,17 +54,47 @@ fun MainActivity.toolsContent(body: LinearLayout) {
                 body.entry(Icon.Route, "搜索和路线 · 内置", "填写${provider.label} Web 服务密钥可使用在线查询") { editKey(provider) }
             }
             if (provider == null) {
-                body.options(listOf("街道", "街道＋线路", "离线线路图"), if (!tiles) 2 else if (lines) 1 else 0) {
-                    prefs.edit().putBoolean("tiles", it != 2).putBoolean("lines", it != 0).apply()
+                val base = if (!tiles) 2 else if (map.terrain) 1 else 0
+                body.options(listOf("街道", "地形", "离线线路图"), base) {
+                    prefs.edit().putBoolean("tiles", it != 2).putBoolean("terrain", it == 1).apply()
                     styleMap()
                     render()
                 }
+                if (tiles) {
+                    body.gap()
+                    body.options(listOf("只看底图", "叠加公交线路"), if (lines) 1 else 0) {
+                        prefs.edit().putBoolean("lines", it == 1).apply()
+                        styleMap()
+                        render()
+                    }
+                }
+                if (map.terrain) body.note("地形图由 OpenTopoMap 提供，等高线与地貌细节随缩放级别变化。")
+                offlineEntry(body)
                 body.note("交通站点密度")
                 body.options(listOf("精简", "详细"), if (dense) 1 else 0) {
                     prefs.edit().putBoolean("dense", it == 1).apply()
                     styleMap()
                     render()
                 }
+            }
+            if (provider != null && store.vectorEnabled) {
+                body.options(listOf("标准地图", "卫星地图"), if (map.satellite) 1 else 0) {
+                    prefs.edit().putBoolean("satellite", it == 1).apply()
+                    styleMap()
+                    render()
+                }
+            }
+            body.note("收藏标记")
+            body.options(listOf("隐藏", "仅图标", "图标和名称"), prefs.getInt("markers", 2)) {
+                prefs.edit().putInt("markers", it).apply()
+                styleMap()
+                render()
+            }
+            body.gap()
+            body.options(listOf("隐藏停车位", "显示停车位"), if (map.showParked) 1 else 0) {
+                prefs.edit().putBoolean("showParked", it == 1).apply()
+                styleMap()
+                render()
             }
             body.note("外观")
             body.options(listOf("跟随系统", "浅色", "深色"), themeIndex) {
@@ -108,7 +121,7 @@ fun MainActivity.toolsContent(body: LinearLayout) {
                 body.note("${provider.label}静态图按屏幕和缩放级别自动选择清晰度。当前图片仅在内存中保留，冷启动需联网。")
                 return
             }
-            body.note("内置街道底图缓存上限 · MB")
+            body.note("街道和地形图缓存总上限 · MB")
             val limits = listOf(32, 64, 128, 256)
             body.options(limits.map { it.toString() }, limits.indexOf(cacheLimit)) {
                 prefs.edit().putInt("cache", limits[it]).apply()
@@ -120,7 +133,7 @@ fun MainActivity.toolsContent(body: LinearLayout) {
             body.add(button("清理缓存  ·  $size", plain = true) {
                 map.clearCache {
                     if (!isDestroyed && page == Page.STYLE) {
-                        toast("已清理街道底图缓存")
+                        toast("已清理在线底图缓存")
                         render()
                     }
                 }
@@ -162,12 +175,12 @@ fun MainActivity.toolsContent(body: LinearLayout) {
         Page.SETTINGS -> settings(body)
         Page.ABOUT -> {
             header(body, "方寸")
-            body.note("1.1.0  ·  MIT-NC 非商业许可")
+            body.note("1.2.0  ·  MIT-NC 非商业许可")
             body.add(label("数据范围", 16, ink, true))
             body.note("内置 ${network?.cities?.size ?: 0} 座城市的部分轨道交通、部分地面公交、地铁出入口及地标。数据截至 2026-12-28，步行接驳按直线估算，未计实时班次和停运情况。")
             body.add(label("隐私", 16, ink, true))
             body.note("搜索记录、收藏和密钥保留在本机。授权后自动定位，离开应用暂停。导航期间，方寸通过前台服务持续定位，直到导航结束。耳机播报使用系统语音引擎。")
-            body.note("内置街道图向 OpenStreetMap 请求图块，内置步行、自行车和驾车规划向 FOSSGIS 发送起终点。偏航重算会向路线服务发送当前位置和终点。选择高德、百度或腾讯后，底图、附近站点、地点搜索和路线规划会向所选服务商发送地图中心、缩放级别、查询词、坐标或起终点。")
+            body.note("街道图和地形图分别向 OpenStreetMap 和 OpenTopoMap 请求图块，下载步行路网时向 Overpass 发送所选中心和范围。内置在线步行、自行车和驾车规划向 FOSSGIS 发送起终点。在线偏航重算会向路线服务发送当前位置和终点。离线步行和直线指引在本机计算。选择高德、百度或腾讯后，底图、附近站点、地点搜索和路线规划会向所选服务商发送地图中心、缩放级别、查询词、坐标或起终点。")
             for (p in Provider.entries) {
                 body.entry(Icon.Link, "${p.label}地图 SDK 隐私政策", "在设置中删除对应 Android 密钥可撤回授权") {
                     open(Uri.parse(p.privacy))
@@ -175,6 +188,9 @@ fun MainActivity.toolsContent(body: LinearLayout) {
             }
             body.entry(Icon.Link, "© OpenStreetMap 贡献者", "地图和线路数据 · ODbL 1.0") {
                 open(Uri.parse("https://www.openstreetmap.org/copyright"))
+            }
+            body.entry(Icon.Link, "地形图 · OpenTopoMap (CC BY-SA)", "地图数据 © OpenStreetMap 贡献者、SRTM") {
+                open(Uri.parse("https://opentopomap.org/about"))
             }
             body.entry(Icon.Link, "步行、自行车与驾车路线 · OSRM", "FOSSGIS") { open(Uri.parse("https://routing.openstreetmap.de/about.html")) }
             body.entry(Icon.Link, "反馈地图问题") { open(Uri.parse("https://www.openstreetmap.org/fixthemap")) }

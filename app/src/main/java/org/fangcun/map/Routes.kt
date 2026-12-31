@@ -8,8 +8,13 @@ import android.view.Gravity
 import android.view.View
 import android.widget.LinearLayout
 import androidx.core.view.doOnNextLayout
+import kotlin.math.roundToInt
 
-fun MainActivity.startPlanning(start: Place?, end: Place?, mode: RouteMode? = null) {
+fun MainActivity.startPlanning(start: Place?, end: Place?, mode: RouteMode? = null, source: WalkSource? = null) {
+    destinationRadius = 0
+    val maps = app.walkingMaps
+    val offline = !tiles && store.provider == null && (maps.area != null || maps.busy)
+    walkSource = source ?: if (offline) WalkSource.LOCAL else WalkSource.ONLINE
     waitingForOrigin = start == null
     origin = start
     destination = end
@@ -60,12 +65,17 @@ fun MainActivity.calculate() {
     val provider = store.queryProvider
     plannedProvider = provider
     val mode = routeMode
+    val source = if (localWalk) walkSource else WalkSource.ONLINE
+    val area = app.walkingMaps.area
+    val avoidSteps = prefs.getBoolean("avoidSteps", false)
     val saved = prefs.getString("preference_$mode", null)
     val preference = mode.preferences.firstOrNull { it.name == saved && (it != RoutePreference.AVOID || provider != null) } ?: RoutePreference.DEFAULT
     routePreference = preference
     val region = start?.resolvedRegion(data?.regions)?.city.orEmpty().ifBlank { end?.city.orEmpty() }.ifBlank { city }
     when {
         needsBikeKey || start == null || end == null -> routeMessage = ""
+        source == WalkSource.LOCAL && area == null -> routeMessage = if (app.walkingMaps.busy)
+            "正在读取步行路网…" else "请先下载起终点附近的步行路网"
         start.point.distanceTo(end.point) < 20 -> routeMessage = "起终点很近，请重新选点"
         provider == null && mode == RouteMode.TRANSIT && data == null -> routeMessage = "正在载入离线交通数据…"
         else -> routing = true
@@ -75,6 +85,8 @@ fun MainActivity.calculate() {
     worker.execute {
         val result = runCatching {
             when {
+                source == WalkSource.DIRECT -> listOf(directWalk(start, end))
+                source == WalkSource.LOCAL -> listOf(requireNotNull(area).route(start, end, avoidSteps))
                 mode != RouteMode.TRANSIT -> store.roadRoutes(provider, start, end, mode, preference)
                 provider != null -> store.online(provider).routes(start, end, region, mode, preference)
                 else -> data!!.routes(start, end, preference)
@@ -106,7 +118,12 @@ fun MainActivity.calculate() {
     }
 }
 
-private fun MainActivity.summary(plan: Journey) = listOfNotNull(
+private fun MainActivity.summary(plan: Journey) = if (plan.walkSource == WalkSource.DIRECT) {
+    val leg = plan.legs.single()
+    val start = leg.path.first()
+    val end = leg.path.last()
+    "向${start.directionTo(end)} · 方位 ${start.bearingTo(end).roundToInt() % 360}° · 直线 ${distance(leg.meters)}"
+} else listOfNotNull(
     if (plan.minutes > 0) "约 ${plan.minutes} 分钟" else null,
     when {
         plan.mode.vehicle -> distance(plan.legs.single().meters)
@@ -121,20 +138,21 @@ private fun MainActivity.summary(plan: Journey) = listOfNotNull(
 private fun MainActivity.compactBar(body: LinearLayout): Boolean {
     val route = journey ?: return false
     if (!compact || wide) return false
-    body.add(button("展开路线   ·   约 ${route.minutes} 分钟", Icon.Route) { toggleCompact() })
-    navigationButton(body, route)
+    val caption = if (route.minutes > 0) "约 ${route.minutes} 分钟" else summary(route)
+    body.add(button("展开路线   ·   $caption", Icon.Route) { toggleCompact() })
+    planFooter(body)
     return true
 }
 
-private fun MainActivity.navigationButton(body: LinearLayout, plan: Journey) {
-    val title = when {
-        app.ride != null -> "返回导航"
-        plan.mode.vehicle -> "开始${plan.mode.label}导航"
-        plan.legs.all { it.mode == Mode.WALK } -> "开始步行导航"
-        else -> "开始乘车导航"
-    }
-    body.gap(8)
-    body.add(button(title, Icon.Compass, true) { rides.begin(plan) })
+private fun MainActivity.editArrivalRadius() {
+    val radii = listOf(0, 50, 100, 300, 500, 1000, 2000)
+    val labels = radii.map { if (it == 0) "关闭" else distance(it) }
+    AlertDialog.Builder(dialogContext()).setTitle("进入目的地范围时提醒一次")
+        .setSingleChoiceItems(labels.toTypedArray(), radii.indexOf(destinationRadius)) { dialog, index ->
+            destinationRadius = radii[index]
+            dialog.dismiss()
+            render()
+        }.setNegativeButton("取消", null).show().styleDialog()
 }
 
 private fun MainActivity.minimize() = if (wide || plans.isEmpty()) null else
@@ -160,6 +178,21 @@ private fun MainActivity.routeOptions(body: LinearLayout) {
     val modes = listOf(RouteMode.TRANSIT, RouteMode.WALK, bike, RouteMode.DRIVE)
     body.options(listOf("公交地铁", "步行", "骑行", "驾车"), modes.indexOf(routeMode)) { selectMode(modes[it]) }
     body.gap(6)
+    if (routeMode == RouteMode.WALK) {
+        body.options(WalkSource.entries.map { it.label }, walkSource.ordinal) {
+            walkSource = WalkSource.entries[it]
+            calculate()
+        }
+        if (walkSource == WalkSource.DIRECT) return
+        body.gap(6)
+        if (walkSource == WalkSource.LOCAL) {
+            body.options(listOf("最短步道", "避开台阶"), if (prefs.getBoolean("avoidSteps", false)) 1 else 0) {
+                prefs.edit().putBoolean("avoidSteps", it == 1).apply()
+                calculate()
+            }
+            return
+        }
+    }
     val choices = routeMode.preferences.filter { it != RoutePreference.AVOID || plannedProvider != null }
     val labels = choices.map { it.label }
     val selected = choices.indexOf(routePreference)
@@ -195,6 +228,7 @@ private fun routeTitles(plans: List<Journey>): List<String> {
             // Routes often share the first few streets. Prefer names that distinguish them.
             val names = roads[index].filter { occurrences[it] == 1 }.ifEmpty { roads[index] }
             when {
+                plan.walkSource == WalkSource.DIRECT -> "直线指引"
                 names.isNotEmpty() -> "途经 " + names.take(2).joinToString("、")
                 plan.mode == RouteMode.WALK -> "全程步行"
                 else -> plan.legs.single().title
@@ -246,6 +280,7 @@ fun MainActivity.planFooter(container: LinearLayout) {
     if (needsBikeKey) return
     val baseTitle = when {
         app.ride != null -> "返回导航"
+        route.walkSource == WalkSource.DIRECT -> "开始直线指引"
         route.mode.vehicle -> "开始${route.mode.label}导航"
         route.legs.all { it.mode == Mode.WALK } -> "开始步行导航"
         else -> "开始乘车导航"
@@ -267,6 +302,12 @@ fun MainActivity.planFooter(container: LinearLayout) {
             }, WRAP)
             gap(8)
         }
+        if (app.ride == null && routeMode != RouteMode.TRANSIT) {
+            add(button(if (destinationRadius == 0) "到达提醒" else distance(destinationRadius), plain = true) {
+                editArrivalRadius()
+            }, WRAP)
+            gap(4)
+        }
         add(button(ctaTitle, Icon.Compass, primary = true) { rides.begin(route) }, 0, WRAP, 1f)
     })
 }
@@ -274,6 +315,7 @@ fun MainActivity.planFooter(container: LinearLayout) {
 fun MainActivity.planContent(body: LinearLayout) {
     if (compactBar(body)) return
     val serviceCaption = when {
+        localWalk -> walkSource.label
         needsBikeKey -> "电动车"
         plannedProvider != null -> plannedProvider!!.label
         routeMode == RouteMode.TRANSIT -> "离线估算"
@@ -395,13 +437,22 @@ fun MainActivity.planContent(body: LinearLayout) {
         }
         body.add(card)
     }
+    if (routeMode == RouteMode.TRANSIT && plans.isNotEmpty() && app.ride == null) {
+        body.entry(Icon.Pin, "到达提醒", end = if (destinationRadius == 0) "关闭" else distance(destinationRadius)) {
+            editArrivalRadius()
+        }
+    }
     if (routeMode == RouteMode.DRIVE && destination != null) {
         body.entry(Icon.Car, "终点附近停车场", "选择停车场作为驾车终点") {
             destination?.let { findParking(it.point, asDestination = true) }
         }
     }
-    if (plans.size == 1 && routePreference != RoutePreference.DEFAULT) body.note("当前仅有一条可选路线。")
+    if (!localWalk && plans.size == 1 && routePreference != RoutePreference.DEFAULT) body.note("当前仅有一条可选路线。")
     if (plans.isNotEmpty() && plans[chosen].note.isNotBlank()) body.note(plans[chosen].note)
+    if (localWalk) {
+        if (walkSource == WalkSource.LOCAL) offlineEntry(body)
+        return
+    }
     val service = store.queryProvider?.label ?: if (routeMode == RouteMode.TRANSIT) "离线换乘" else "OSRM 在线${routeMode.label}"
     val info = when {
         store.queryProvider != null -> "在线查询"
@@ -430,9 +481,14 @@ private fun Leg.text(): String {
 fun MainActivity.detailsContent(body: LinearLayout) {
     val plan = journey ?: return
     if (compactBar(body)) return
-    header(body, if (routeMode == RouteMode.TRANSIT) "换乘详情" else routeMode.label + "路线", minimize())
+    val title = when {
+        plan.walkSource == WalkSource.DIRECT -> "直线指引"
+        routeMode == RouteMode.TRANSIT -> "换乘详情"
+        else -> routeMode.label + "路线"
+    }
+    header(body, title, minimize())
     body.add(label(summary(plan), 15, accent, true))
-    navigationButton(body, plan)
+    planFooter(body)
     if (plan.driving) trafficSummary(body, plan.legs.single())
     if (plan.note.isNotBlank()) body.note(plan.note)
     body.gap(6)
@@ -479,9 +535,10 @@ fun MainActivity.detailsContent(body: LinearLayout) {
                     map.move(point, 17.5)
                 }
             }
-            if (leg.straightLine && leg.walkStart.distanceTo(leg.walkEnd) >= 20) {
+            if (plan.walkSource != WalkSource.DIRECT && leg.straightLine && leg.walkStart.distanceTo(leg.walkEnd) >= 20) {
                 val caption = if (resolvingWalk === leg) "查询步行道路中…" else "按道路规划这段步行"
                 entry(Icon.Walk, caption, "向 OSRM 发送本段起终点") { refineWalk(plan, index) }
+                if (app.walkingMaps.area != null) entry(Icon.Walk, "使用离线路网接驳") { refineWalk(plan, index, true) }
             }
             if (leg.instructions.isNotEmpty()) {
                 val collapsible = leg.instructions.size > 5
@@ -550,7 +607,9 @@ fun MainActivity.detailsContent(body: LinearLayout) {
                 }
                 appendLine(plan.note)
                 append("方寸 · ${plan.source}")
-                if (store.queryProvider == null) append(" · © OpenStreetMap 贡献者")
+                if (plan.walkSource == WalkSource.LOCAL || !localWalk && store.queryProvider == null) {
+                    append(" · © OpenStreetMap 贡献者")
+                }
             }
             val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, itinerary)
             startActivity(Intent.createChooser(send, "分享路线"))

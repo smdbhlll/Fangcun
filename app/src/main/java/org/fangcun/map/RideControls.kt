@@ -130,7 +130,7 @@ class RideControls(private val host: MainActivity) {
         requested = null
         if (!host.locatable() || host.journey !== plan || app.ride != null) return
         val trip = Navigation(plan, host.destination ?: return, host.plannedProvider, host.routePreference,
-            host.prefs.getInt("advanceStops", 2), host.prefs.getInt("alertRadius", 0))
+            host.prefs.getInt("advanceStops", 2), host.prefs.getInt("alertRadius", 0), host.destinationRadius)
         if (trip.road == null && trip.transit == null) {
             host.toast("这条路线缺少道路轨迹，请重新规划")
             return
@@ -273,6 +273,8 @@ class RideControls(private val host: MainActivity) {
         displayedJunction = state.junction
         val next = trip.nextLine
         val title = when {
+            trip.journey.walkSource == WalkSource.DIRECT -> "直线指引"
+            trip.journey.walkSource == WalkSource.LOCAL -> "离线步行"
             road.mode.vehicle -> road.mode.label + "导航"
             next != null -> "步行至${road.target}"
             else -> "步行导航"
@@ -445,6 +447,10 @@ class RideControls(private val host: MainActivity) {
                 trip.finished -> {
                     primaryMetric.text = "已到达目的地附近"
                     secondaryMetric.text = road.target
+                }
+                trip.journey.walkSource == WalkSource.DIRECT && live.phase == RoadPhase.MOVING -> {
+                    primaryMetric.text = distance(live.remaining)
+                    secondaryMetric.text = "直线距离 · ${road.target}"
                 }
                 next != null -> {
                     primaryMetric.text = distance(live.remaining)

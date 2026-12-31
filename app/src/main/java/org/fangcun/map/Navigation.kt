@@ -3,11 +3,14 @@ package org.fangcun.map
 /** Standalone road navigation or transit with walking connections. */
 class Navigation(plan: Journey, val destination: Place, val provider: Provider?,
                  val preference: RoutePreference = RoutePreference.DEFAULT,
-                 advanceStops: Int = 2, alertRadius: Int = 0) {
+                 advanceStops: Int = 2, alertRadius: Int = 0, val destinationRadius: Int = 0) {
+    var radiusReached = false
+        private set
     val mode = plan.mode
     val liveDriving get() = provider != null && mode == RouteMode.DRIVE
     val autoTraffic get() = liveDriving && preference == RoutePreference.AVOID
-    val autoReplan get() = transit == null && (provider != null || mode.vehicle)
+    val autoReplan get() = transit == null && journey.walkSource != WalkSource.DIRECT &&
+        (journey.walkSource == WalkSource.LOCAL || provider != null || mode.vehicle)
     companion object { const val REPLANNING = "正在重新规划…" }
     var replanStatus = ""
     val replanning get() = replanStatus == REPLANNING
@@ -38,7 +41,8 @@ class Navigation(plan: Journey, val destination: Place, val provider: Provider?,
         roadIndex = index
         val leg = journey.legs[index]
         val target = leg.entrance?.let { leg.to + it.name } ?: leg.to.ifBlank { journey.legs.getOrNull(index + 1)?.from.orEmpty() }.ifBlank { destination.name }
-        val goal = if (index == journey.legs.lastIndex && leg.mode == Mode.WALK) destination.point else leg.entrance?.point ?: leg.path.last()
+        val goal = if (index == journey.legs.lastIndex && leg.mode == Mode.WALK) destination.point
+            else leg.entrance?.point ?: leg.accessEnd ?: leg.path.last()
         return RoadTracker(leg, target, goal)
     }
 
@@ -56,6 +60,10 @@ class Navigation(plan: Journey, val destination: Place, val provider: Provider?,
     }
 
     fun update(point: Point?, accuracy: Float, now: Long, course: Float? = null) {
+        if (!radiusReached && destinationRadius > 0 && point != null &&
+            accuracy in 0f..minOf(40f, destinationRadius / 2f) && point.distanceTo(destination.point) <= destinationRadius) {
+            radiusReached = true
+        }
         val current = road
         if (current != null) {
             current.update(point, accuracy, now, course)

@@ -162,7 +162,8 @@ class RoadTracker(val leg: Leg, val target: String, val goal: Point = leg.path.l
         if (mode == RouteMode.WALK && (leg.straightLine || (remaining <= 18 && direct <= entranceGap + 25))) {
             awaySince = null
             val direction = point.directionTo(goal)
-            val hint = if (leg.straightLine) "前往$target · 请沿实际道路步行" else "接近$target · 请留意实际入口"
+            val angle = point.bearingTo(goal).roundToInt() % 360
+            val hint = if (leg.straightLine) "方位 $angle° · 前往$target" else "接近$target · 请留意实际入口"
             state = RoadState(RoadPhase.MOVING, direct, "向$direction，直线${distance(direct)}", hint)
             return
         }
@@ -174,6 +175,17 @@ class RoadTracker(val leg: Leg, val target: String, val goal: Point = leg.path.l
                 return
             }
             leavingStation = false
+        }
+        val access = leg.accessStart
+        if (access != null && lastAlong == null && match.gap > 28) {
+            val first = path.first()
+            val gap = point.distanceTo(first)
+            if (gap <= access.distanceTo(first) + 12) {
+                awaySince = null
+                state = RoadState(RoadPhase.MOVING, length + gap, "向${point.directionTo(first)}靠近步道",
+                    "距步道起点直线${distance(gap)}，请留意实际入口")
+                return
+            }
         }
         val reverseDistance = if (mode.cycling) 40.0 else 65.0
         val reversing = mode.vehicle && furthest - match.along > maxOf(reverseDistance, accuracy * 2.5)

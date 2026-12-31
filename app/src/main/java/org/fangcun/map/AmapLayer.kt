@@ -78,7 +78,9 @@ internal class AmapLayer(host: FrameLayout, redraw: () -> Unit, status: (String?
 
     private fun mapType(dark: Boolean) = if (dark) AMap.MAP_TYPE_NIGHT else AMap.MAP_TYPE_NORMAL
     override fun traffic(enabled: Boolean) { map.setTrafficEnabled(enabled) }
-    override fun theme(dark: Boolean) { map.mapType = mapType(dark) }
+    override fun theme(dark: Boolean, satellite: Boolean) {
+        map.mapType = if (satellite) AMap.MAP_TYPE_SATELLITE else mapType(dark)
+    }
     override fun logo(left: Int, bottom: Int) {
         map.uiSettings.setLogoLeftMargin(left)
         map.uiSettings.setLogoBottomMargin(bottom)

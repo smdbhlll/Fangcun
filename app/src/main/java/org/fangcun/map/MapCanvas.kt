@@ -50,7 +50,14 @@ class MapCanvas(context: Context, private val store: Storage, private val worker
     var measuring = false
     var picking = false
     var showTraffic = false
+    var satellite = false
+    var terrain = false
+    var showParked = true
+    var showFavoriteNames = true
     var road: RoadTracker? = null
+    internal var walkArea: WalkArea? = null
+    var destinationRadius = 0
+    var radiusCenter: Point? = null
 
     private var dp = resources.displayMetrics.density
     private val insets = Rect()
@@ -78,17 +85,7 @@ class MapCanvas(context: Context, private val store: Storage, private val worker
         cubicTo(12f, -12f, 3f, -6f, 0f, 0f)
         close()
     }
-    private val star = Path().apply {
-        for (i in 0..9) {
-            val angle = i * PI / 5
-            val radius = if (i % 2 == 0) 6f else 3f
-            val x = radius * sin(angle).toFloat()
-            val y = -radius * cos(angle).toFloat()
-            if (i == 0) moveTo(x, y) else lineTo(x, y)
-        }
-        close()
-    }
-
+    private val markerPaths = markerIcons.associateWith { androidx.core.graphics.PathParser.createPathFromPathData(it.path) }
     private var showTiles = false
     private var showLines = true
     private var dense = true
@@ -587,7 +584,7 @@ class MapCanvas(context: Context, private val store: Storage, private val worker
                         Provider.AMAP -> "https://lbs.amap.com/"
                         Provider.BAIDU -> "https://lbsyun.baidu.com/"
                         Provider.TENCENT -> "https://lbs.qq.com/"
-                        null -> "https://www.openstreetmap.org/copyright"
+                        null -> if (terrain) "https://opentopomap.org/about" else "https://www.openstreetmap.org/copyright"
                     })
                     runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, url)) }
                 }
@@ -666,15 +663,21 @@ class MapCanvas(context: Context, private val store: Storage, private val worker
         otherLabels.clear()
         busLabels.clear()
         val camera = frame
+        val local = walkArea?.takeIf {
+            provider == null && !showTiles && camera.zoom >= 12 && areaVisible(camera, it)
+        }
+        val direct = journey?.walkSource == WalkSource.DIRECT && road != null && current != null
+        val canvasRoute = local != null || direct
         val pending = vulkan?.whileRendering
         val requested = if (provider == null && pending == null) {
             val tiles = if (showTiles) visibleTiles(camera) else TileBatch()
-            MapScene(camera, tiles, network, route, palette, showTiles, showLines, dense, journey?.mode?.vehicle == true, road)
+            MapScene(camera, tiles, network, if (canvasRoute) emptyList() else route, palette,
+                showTiles, showLines, dense, journey?.mode?.vehicle == true, road)
         } else null
         val presented = pending ?: requested?.let { vulkan?.submit(it) }
         val scene = presented ?: requested
         covered = scene?.covered.orEmpty()
-        val view = scene?.view ?: vector?.sync(camera, bounds, dark, showTraffic, ::acceptGesture) ?: camera
+        val view = scene?.view ?: vector?.sync(camera, bounds, dark, satellite, showTraffic, ::acceptGesture) ?: camera
         // The SDK pixel scale becomes available during the first sync after layout.
         vector?.let { zoom = maxOf(zoom, it.minimumZoom) }
         val source = online
@@ -700,6 +703,7 @@ class MapCanvas(context: Context, private val store: Storage, private val worker
             occupied.add(RectF(x - reserve, y - reserve, x + reserve, y + reserve))
             if (!stalePosition) drawAccuracy(canvas, view, point, x, y)
         }
+        if (local != null) drawWalkArea(canvas, view, local)
         if (scene?.showNetwork == true) {
             // Keep local transit visible in missing tiles even when the transit layer is off.
             canvas.save()
@@ -711,7 +715,11 @@ class MapCanvas(context: Context, private val store: Storage, private val worker
             drawNetwork(canvas, scene, presented != null)
             canvas.restore()
         }
-        drawRoute(canvas, view, presented != null)
+        if (destinationRadius > 0) radiusCenter?.let {
+            rangeCircle(canvas, view, it, destinationRadius, 0xffd45a37.toInt())
+        }
+        if (direct) drawDirect(canvas, view, current!!, road!!.goal)
+        else drawRoute(canvas, view, presented != null && !canvasRoute)
         for (gate in stationGates) drawGate(canvas, view, gate)
         for (stop in primaryLabels) label(canvas, view, stop.place, view.x(stop.x, stop.y), view.y(stop.x, stop.y), true)
         for (stop in otherLabels) label(canvas, view, stop.place, view.x(stop.x, stop.y), view.y(stop.x, stop.y), false)
@@ -759,7 +767,7 @@ class MapCanvas(context: Context, private val store: Storage, private val worker
     }
 
     private fun visibleTiles(view: MapFrame): TileBatch {
-        val z = view.streetLevel()
+        val z = if (terrain) minOf(17, view.streetLevel()) else view.streetLevel()
         val n = 1 shl z
         val edge = view.size / n
         // Insets move the camera for the floating controls. Their rounded edges and
@@ -776,7 +784,7 @@ class MapCanvas(context: Context, private val store: Storage, private val worker
             val ty = view.tileY(y.toDouble() / n)
             if (!view.tileIntersects(tx + halfEdge, ty + halfEdge, halfEdge,
                     width / 2f, height / 2f, width / 2f, height / 2f)) continue
-            val tile = Tile(z, Math.floorMod(x, n), y)
+            val tile = Tile(z, Math.floorMod(x, n), y, terrain)
             wanted.add(tile)
             // A cached parent prevents flicker during zoom. Never fetch an extra zoom level.
             for (level in 0..2) {
@@ -806,7 +814,11 @@ class MapCanvas(context: Context, private val store: Storage, private val worker
         val right = bounds.right - 6 * dp
         var left = right
         if (!vectorSelected) {
-            val text = provider?.let { "© ${it.label}地图" } ?: "© OpenStreetMap 贡献者"
+            val text = when {
+                provider != null -> "© ${provider?.label}地图"
+                terrain -> "© OSM 贡献者 · SRTM · OpenTopoMap (CC BY-SA)"
+                else -> "© OpenStreetMap 贡献者"
+            }
             left -= paint.measureText(text) + 10 * dp
             copyright.set(left, bottom - 17 * dp, right, bottom)
             paint.color = withAlpha(halo, 220)
@@ -953,6 +965,74 @@ class MapCanvas(context: Context, private val store: Storage, private val worker
         label(canvas, view, place, x, y, true, onRoute = true)
     }
 
+    private fun radiusPixels(view: MapFrame, point: Point, meters: Int) =
+        (meters * view.size / (40_075_016.686 * cos(Math.toRadians(point.lat)))).toFloat()
+
+    private fun areaVisible(view: MapFrame, area: WalkArea): Boolean {
+        val r = radiusPixels(view, area.center, area.radius)
+        return view.x(area.center) in -r..width + r && view.y(area.center) in -r..height + r
+    }
+
+    private fun rangeCircle(canvas: Canvas, view: MapFrame, point: Point, meters: Int, color: Int) {
+        val pixels = radiusPixels(view, point, meters)
+        val x = view.x(point)
+        val y = view.y(point)
+        paint.color = withAlpha(color, 20)
+        canvas.drawCircle(x, y, pixels, paint)
+        paint.color = withAlpha(color, 180)
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = 1.5f * dp
+        canvas.drawCircle(x, y, pixels, paint)
+        paint.style = Paint.Style.FILL
+    }
+
+    private fun drawWalkArea(canvas: Canvas, view: MapFrame, area: WalkArea) {
+        rangeCircle(canvas, view, area.center, area.radius, 0xff188579.toInt())
+        val named = mutableSetOf<String>()
+        for (line in area.roads) {
+            if (!line.trace(path, view)) continue
+            val name = line.leg.title
+            stroke(canvas, withAlpha(muted, if (name.isBlank()) 85 else 150), if (name.isBlank()) 1.3f else 2.5f)
+            if (view.zoom < 15 || name.isBlank() || name in named) continue
+            val point = line.leg.path[line.leg.path.size / 2]
+            val x = view.x(point)
+            val y = view.y(point)
+            if (bounds.contains(x, y) && label(canvas, view, Place(name, point), x, y, false)) named.add(name)
+        }
+    }
+
+    private fun drawDirect(canvas: Canvas, view: MapFrame, here: Point, goal: Point) {
+        drawGuideLine(canvas, view, here, goal)
+        endpoint(canvas, view, goal, "终", 0xffd44a46.toInt())
+    }
+
+    private fun drawGuideLine(canvas: Canvas, view: MapFrame, from: Point, to: Point) {
+        if (from == to) return
+        val x = view.x(from)
+        val y = view.y(from)
+        val dx = view.x(to) - x
+        val dy = view.y(to) - y
+        // Only tessellate dashes inside the viewport, even for a distant destination.
+        var start = 0f
+        var end = 1f
+        fun clip(origin: Float, delta: Float, extent: Int): Boolean {
+            if (delta == 0f) return origin in 0f..extent.toFloat()
+            val a = -origin / delta
+            val b = (extent - origin) / delta
+            start = max(start, min(a, b))
+            end = min(end, max(a, b))
+            return start < end
+        }
+        if (!clip(x, dx, width) || !clip(y, dy, height)) return
+        path.rewind()
+        path.moveTo(x + dx * start, y + dy * start)
+        path.lineTo(x + dx * end, y + dy * end)
+        paint.pathEffect = dash
+        stroke(canvas, halo, 6f)
+        stroke(canvas, 0xff2981d6.toInt(), 3.5f)
+        paint.pathEffect = null
+    }
+
     private fun drawRoute(canvas: Canvas, view: MapFrame, gpu: Boolean) {
         if (route.isEmpty() && altRoutes.isEmpty()) return
         for ((_, altLines) in altRoutes) {
@@ -969,6 +1049,8 @@ class MapCanvas(context: Context, private val store: Storage, private val worker
         if (route.isEmpty()) return
         for (line in route) {
             val active = road?.takeIf { it.leg === line.leg && !it.leg.straightLine }
+            line.leg.accessStart?.let { drawGuideLine(canvas, view, it, line.leg.path.first()) }
+            line.leg.accessEnd?.let { drawGuideLine(canvas, view, line.leg.path.last(), it) }
             if (!gpu) {
                 if (!line.trace(path, view)) continue
                 val dashed = line.leg.mode == Mode.WALK && active == null
@@ -1000,9 +1082,10 @@ class MapCanvas(context: Context, private val store: Storage, private val worker
                 dot(canvas, x, y, 3.4f, halo)
             }
         }
-        endpoint(canvas, view, route.first().leg.path.first(), "起", 0xff10856e.toInt())
+        val first = route.first().leg
+        endpoint(canvas, view, first.accessStart ?: first.path.first(), "起", 0xff10856e.toInt())
         val last = route.last().leg
-        val goal = road?.takeIf { it.leg === last }?.goal ?: last.path.last()
+        val goal = road?.takeIf { it.leg === last }?.goal ?: last.accessEnd ?: last.path.last()
         endpoint(canvas, view, goal, "终", 0xffd44a46.toInt())
         if (view.zoom >= 14.0) {
             for (leg in journey?.legs.orEmpty()) {
@@ -1158,7 +1241,7 @@ class MapCanvas(context: Context, private val store: Storage, private val worker
     }
 
     private fun drawMarkers(canvas: Canvas, view: MapFrame) {
-        store.parked?.takeIf { route.isEmpty() && it.point != selected?.point }?.let { car ->
+        store.parked?.takeIf { showParked && route.isEmpty() && it.point != selected?.point }?.let { car ->
             val x = view.x(car.point)
             val y = view.y(car.point)
             if (bounds.contains(x, y)) {
@@ -1172,15 +1255,18 @@ class MapCanvas(context: Context, private val store: Storage, private val worker
             if (x !in 0f..width.toFloat() || y !in 0f..height.toFloat()) continue
             if (place.point == selected?.point || route.isNotEmpty()) continue
             target(place, x, y)
-            dot(canvas, x, y, 10f, Color.WHITE)
-            dot(canvas, x, y, 8.5f, 0xffec9d23.toInt())
+            dot(canvas, x, y, 12f, Color.WHITE)
+            dot(canvas, x, y, 10.5f, place.marker.color)
             canvas.save()
-            canvas.translate(x, y)
-            canvas.scale(dp, dp)
+            canvas.translate(x - 7.5f * dp, y - 7.5f * dp)
+            canvas.scale(dp * 15 / 24, dp * 15 / 24)
             paint.color = Color.WHITE
-            canvas.drawPath(star, paint)
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = 2.2f
+            canvas.drawPath(markerPaths.getValue(place.marker.icon), paint)
+            paint.style = Paint.Style.FILL
             canvas.restore()
-            if (view.zoom >= 11.5) label(canvas, view, place, x, y, true, onRoute = true)
+            if (showFavoriteNames && view.zoom >= 11.5) label(canvas, view, place, x, y, true, onRoute = true)
         }
         selected?.takeIf { route.isEmpty() }?.let {
             val x = view.x(it.point)

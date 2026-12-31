@@ -50,7 +50,10 @@ class Storage(context: Context) {
             runCatching {
                 Place(item.getString("name"), Point(item.getDouble("lat"), item.getDouble("lon")),
                     item.optString("city"), item.optString("detail"),
-                    Region(item.optString("province"), item.optString("regionCity"), item.optString("district")))
+                    Region(item.optString("province"), item.optString("regionCity"), item.optString("district")),
+                    marker = Marker(item.optString("group"),
+                        markerIcons.find { it.name == item.optString("icon") } ?: Icon.Star,
+                        item.optInt("color", Marker().color)))
             }.getOrNull()
         }
     }
@@ -58,9 +61,12 @@ class Storage(context: Context) {
     private fun save(key: String, items: List<Place>) {
         val list = JSONArray()
         for (p in items) {
-            list.put(JSONObject().put("name", p.name).put("lat", p.point.lat).put("lon", p.point.lon)
+            val item = JSONObject().put("name", p.name).put("lat", p.point.lat).put("lon", p.point.lon)
                 .put("city", p.city).put("detail", p.detail).put("province", p.region.province)
-                .put("regionCity", p.region.city).put("district", p.region.district))
+                .put("regionCity", p.region.city).put("district", p.region.district)
+            if (key == "favorites") item.put("group", p.marker.group)
+                .put("icon", p.marker.icon.name).put("color", p.marker.color)
+            list.put(item)
         }
         prefs.edit().putString(key, list.toString()).apply()
     }

@@ -15,6 +15,7 @@ import org.json.JSONObject
 class RideNotification(private val context: Context) {
     companion object {
         const val OPEN = "org.fangcun.map.OPEN_RIDE"
+        const val ARRIVAL = 74
         private const val CHANNEL = "ride_progress"
         private const val STOP_ACTION = "miui.focus.action_stop"
         private const val RIDE_ICON = "miui.focus.pic_ride"
@@ -65,6 +66,17 @@ class RideNotification(private val context: Context) {
         // The OS enforces app and scene eligibility. Keep standard Android content usable everywhere.
         notification.extras.putAll(island(station, line, destination, status, progress, chip))
         return notification
+    }
+
+    fun arrival(message: String) {
+        val manager = context.getSystemService(NotificationManager::class.java)
+        val channel = NotificationChannel("arrival", "目的地范围提醒", NotificationManager.IMPORTANCE_HIGH)
+        channel.enableVibration(true)
+        manager.createNotificationChannel(channel)
+        val notice = NotificationCompat.Builder(context, channel.id)
+            .setSmallIcon(R.drawable.ic_ride).setContentTitle("目的地提醒").setContentText(message)
+            .setContentIntent(open).setAutoCancel(true).setTimeoutAfter(60000).build()
+        try { manager.notify(ARRIVAL, notice) } catch (_: SecurityException) { /* In-app notice still works. */ }
     }
 
     fun roadState(road: RoadTracker): Notification {
