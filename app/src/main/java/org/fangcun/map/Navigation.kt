@@ -4,6 +4,11 @@ package org.fangcun.map
 class Navigation(plan: Journey, val destination: Place, val provider: Provider?,
                  val preference: RoutePreference = RoutePreference.DEFAULT,
                  advanceStops: Int = 2, alertRadius: Int = 0, val destinationRadius: Int = 0) {
+    internal var laneAtlas: LaneAtlas? = null
+        set(value) {
+            field = value
+            road?.laneAtlas = value
+        }
     var radiusReached = false
         private set
     val mode = plan.mode
@@ -55,6 +60,7 @@ class Navigation(plan: Journey, val destination: Place, val provider: Provider?,
             journey = previous
             return false
         }
+        replacement.laneAtlas = laneAtlas
         road = replacement
         return true
     }

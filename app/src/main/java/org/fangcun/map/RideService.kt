@@ -37,6 +37,10 @@ class RideService : Service() {
     private val app get() = application as Fangcun
     private val main = Handler(Looper.getMainLooper())
     private val autoFinish = Runnable { end() }
+    private val expireLane = Runnable {
+        app.ride?.road?.expireLane()
+        publish()
+    }
     private val walkAfterStop = Runnable {
         val trip = app.ride ?: return@Runnable
         if (trip.road == null && trip.hasFollowingWalk) {
@@ -60,11 +64,17 @@ class RideService : Service() {
     private fun Navigation.updateFrom(fix: Location?) {
         // Device orientation can differ from the vehicle's course, especially in a pocket.
         val course = fix?.takeIf {
-            mode == RouteMode.DRIVE && it.hasSpeed() && it.speed >= 3f && it.hasBearing() &&
+            mode == RouteMode.DRIVE && it.ageMillis() in 0..1500 && it.hasSpeed() && it.speed >= 3f && it.hasBearing() &&
                 it.bearing.isFinite() && (!it.hasBearingAccuracy() || it.bearingAccuracyDegrees <= 30f)
         }?.bearing
         val wasReached = radiusReached
         update(fix?.point(), fix?.accuracy ?: Float.MAX_VALUE, SystemClock.elapsedRealtime(), course)
+        if (mode == RouteMode.DRIVE) {
+            main.removeCallbacks(expireLane)
+            if (road?.state?.estimatedLane != null && fix != null) {
+                main.postDelayed(expireLane, (2000 - fix.ageMillis()).coerceIn(0L, 2000L))
+            }
+        }
         if (!wasReached && radiusReached) {
             val message = "已进入「${destination.name}」周围 ${distance(destinationRadius)} 范围"
             notification.arrival(message)

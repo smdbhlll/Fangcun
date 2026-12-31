@@ -32,7 +32,8 @@ fun MainActivity.useLocatedOrigin() {
 
 fun MainActivity.fitRoute() {
     val route = journey ?: return
-    val path = route.legs.flatMap { it.path } + if (page == Page.RIDE) emptyList() else listOfNotNull(origin?.point, destination?.point)
+    val endpoints = if (page == Page.PLAN || page == Page.DETAILS) listOfNotNull(origin?.point, destination?.point) else emptyList()
+    val path = route.legs.flatMap { it.path } + endpoints
     stage.doOnNextLayout {
         if (journey === route) {
             position.preview()
@@ -443,6 +444,7 @@ fun MainActivity.planContent(body: LinearLayout) {
         }
     }
     if (routeMode == RouteMode.DRIVE && destination != null) {
+        journey?.let { driveLanes.entry(body, it) }
         body.entry(Icon.Car, "终点附近停车场", "选择停车场作为驾车终点") {
             destination?.let { findParking(it.point, asDestination = true) }
         }
@@ -489,7 +491,10 @@ fun MainActivity.detailsContent(body: LinearLayout) {
     header(body, title, minimize())
     body.add(label(summary(plan), 15, accent, true))
     planFooter(body)
-    if (plan.driving) trafficSummary(body, plan.legs.single())
+    if (plan.driving) {
+        trafficSummary(body, plan.legs.single())
+        driveLanes.entry(body, plan)
+    }
     if (plan.note.isNotBlank()) body.note(plan.note)
     body.gap(6)
     for ((index, leg) in plan.legs.withIndex()) {
@@ -526,6 +531,10 @@ fun MainActivity.detailsContent(body: LinearLayout) {
             add(label(leg.text(), 15, if (walk) secondary else accent, !walk))
             if (transfer && !walk && previous?.mode == Mode.METRO && leg.mode == Mode.METRO) {
                 note(if (plan.source == "离线换乘") "跟随站内换乘标识 · 预留约 2 分钟" else "跟随站内换乘标识")
+            }
+            if (leg.mode == Mode.METRO) {
+                stationEntry(this, leg, false, previous?.entrance ?: leg.entrance)
+                stationEntry(this, leg, true, plan.legs.getOrNull(index + 1)?.exit ?: leg.exit)
             }
             for (gate in listOfNotNull(leg.exit, leg.entrance)) {
                 val point = gate.point ?: continue

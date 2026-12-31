@@ -18,7 +18,7 @@ import androidx.core.view.WindowInsetsCompat
 import java.util.concurrent.Executors
 import kotlin.math.abs
 
-enum class Page { HOME, CITY, SEARCH, PICK, PLACE, STARS, TOOLS, SATELLITES, STYLE, MEASURE, SETTINGS, ABOUT, PLAN, DETAILS, RIDE }
+enum class Page { HOME, CITY, SEARCH, PICK, PLACE, STATION, STARS, TOOLS, SATELLITES, STYLE, MEASURE, SETTINGS, ABOUT, PLAN, DETAILS, RIDE }
 enum class Field { PLACE, START, END }
 
 class MainActivity : Ui() {
@@ -39,6 +39,8 @@ class MainActivity : Ui() {
     var field = Field.PLACE
     var query = ""
     var selected: Place? = null
+    internal val stationGuide by lazy { StationGuide(this) }
+    internal val driveLanes by lazy { DriveLanes(this) }
     var favoriteGroup: String? = null
     val searchOrigin: Point? get() = position.current
     var refreshSearch: (() -> Unit)? = null
@@ -80,6 +82,7 @@ class MainActivity : Ui() {
     val themeIndex get() = prefs.getInt("theme", 0)
     val journey get() = when (page) {
         Page.RIDE -> app.ride?.journey
+        Page.STATION -> stationGuide.path?.journey
         Page.PLAN, Page.DETAILS -> plans.getOrNull(chosen)
         else -> null
     }
@@ -178,7 +181,7 @@ class MainActivity : Ui() {
                 updateCity()
                 when (page) {
                     Page.SEARCH, Page.CITY -> refreshSearch?.invoke()
-                    Page.ABOUT -> render()
+                    Page.ABOUT, Page.PLACE -> render()
                     Page.PLAN -> if (routeMode == RouteMode.TRANSIT && store.queryProvider == null) calculate()
                     else -> Unit
                 }
@@ -343,6 +346,7 @@ class MainActivity : Ui() {
             return
         }
         render()
+        if (previous == Page.STATION && page == Page.DETAILS) fitRoute()
         if (page == Page.PLAN) {
             if (waitingForOrigin) useLocatedOrigin()
             fitRoute()
@@ -364,6 +368,7 @@ class MainActivity : Ui() {
         map.picking = page == Page.PICK
         map.stalePosition = position.current == null
         map.road = if (page == Page.RIDE) app.ride?.road else null
+        map.stationStep = if (page == Page.STATION) stationGuide.step else null
         map.stationGates = if (page == Page.PLACE) selected?.let { network?.gatesAt(it.point) }.orEmpty() else emptyList()
         val alts = if (page == Page.PLAN && plans.size > 1) {
             plans.mapIndexedNotNull { idx, plan -> if (idx != chosen) idx to plan else null }
@@ -417,7 +422,7 @@ class MainActivity : Ui() {
         if (page != rendered) {
             when (page) {
                 Page.RIDE -> if (rendered != Page.SATELLITES) position.recenter()
-                Page.PICK, Page.PLACE, Page.PLAN, Page.DETAILS, Page.MEASURE -> position.pan()
+                Page.PICK, Page.PLACE, Page.STATION, Page.PLAN, Page.DETAILS, Page.MEASURE -> position.pan()
                 else -> Unit
             }
             rendered = page
@@ -485,6 +490,7 @@ class MainActivity : Ui() {
                 body.add(SatellitePanel(this))
             }
             Page.PLACE -> placeContent(body)
+            Page.STATION -> stationGuide.content(body)
             Page.PLAN -> planContent(body)
             Page.DETAILS -> detailsContent(body)
             Page.RIDE -> roadOverlay = rides.content(body, topMode = rideTopMode)
@@ -540,6 +546,7 @@ class MainActivity : Ui() {
             val fraction = when (page) {
                 Page.DETAILS -> 0.66f
                 Page.PLAN -> 0.62f
+                Page.STATION -> 0.56f
                 Page.RIDE -> if (rideTopMode) 0.42f else 0.52f
                 Page.MEASURE, Page.PICK -> 0.45f
                 else -> 0.78f

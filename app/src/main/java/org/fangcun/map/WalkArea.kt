@@ -1,7 +1,6 @@
 package org.fangcun.map
 
 import org.json.JSONObject
-import java.util.PriorityQueue
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.hypot
@@ -10,12 +9,13 @@ import kotlin.math.roundToInt
 /** OSM node identity preserves grade separation even where two roads cross on screen. */
 internal class WalkArea(val center: Point, val radius: Int, data: JSONObject) {
     private class Vertex(val point: Point)
-    private class Segment(val a: Vertex, val b: Vertex, val street: String, val steps: Boolean, val direction: Int)
+    private class Segment(val a: Vertex, val b: Vertex, val street: String, val steps: Boolean, val passage: Passage?)
     private class Snap(val segment: Segment, val fraction: Double, val vertex: Vertex)
-    private class Edge(val start: Vertex, val end: Vertex, val name: String, val length: Double)
-    private class Visit(val vertex: Vertex, val cost: Double)
+    private class Edge(override val start: Vertex, override val end: Vertex, val name: String,
+        override val length: Double) : WalkEdge<Vertex>
     private val segments = mutableListOf<Segment>()
     val roads = mutableListOf<MapLine>()
+    val carLanes = LaneAtlas(data)
     val date = data.optJSONObject("osm3s")?.optString("timestamp_osm_base")?.take(10).orEmpty()
     private val xScale = 111195.0 * cos(Math.toRadians(center.lat))
 
@@ -23,31 +23,25 @@ internal class WalkArea(val center: Point, val radius: Int, data: JSONObject) {
         require(!data.has("remark")) { "路网服务未返回完整数据，请稍后重试" }
         val nodes = HashMap<Long, Vertex>()
         val ways = data.getJSONArray("elements")
-        val types = setOf("footway", "pedestrian", "path", "steps", "living_street", "residential", "service",
+        val types = setOf("footway", "pedestrian", "path", "corridor", "steps", "living_street", "residential", "service",
             "unclassified", "tertiary", "tertiary_link", "secondary", "secondary_link", "primary", "primary_link", "track")
-        val allowed = setOf("yes", "designated", "permissive", "official")
+
         val noSidewalk = setOf("no", "none", "separate")
         for (i in 0 until ways.length()) {
             val way = ways.getJSONObject(i)
             val tags = way.optJSONObject("tags") ?: continue
             val type = tags.optString("highway")
             val foot = tags.optString("foot", tags.optString("access", "yes"))
-            if (type !in types || foot !in allowed || tags.optString("motorroad") == "yes" ||
+            if (type !in types || foot !in publicAccess || tags.optString("motorroad") == "yes" ||
                 tags.optString("area") == "yes" || tags.has("construction") || tags.has("foot:conditional")) continue
             if (!tags.has("foot") && (tags.has("access:conditional") || tags.optString("sidewalk") in noSidewalk ||
                     tags.optString("sidewalk:left") in noSidewalk && tags.optString("sidewalk:right") in noSidewalk)) continue
             val stairs = type == "steps"
             val name = tags.optString("name:zh").ifBlank { tags.optString("name") }
-            val label = name.ifBlank { if (stairs) "台阶" else "步行道" }
-            val oneWay = tags.optString("oneway:foot")
-            val forward = oneWay != "-1" && tags.optString("foot:forward", foot) in allowed
-            val backward = oneWay !in listOf("yes", "1", "true") && tags.optString("foot:backward", foot) in allowed
-            val direction = when {
-                forward && backward -> 0
-                forward -> 1
-                backward -> -1
-                else -> continue
-            }
+            val label = name.ifBlank { "步行道" }
+            val access = Passage(tags)
+            if (!access.forward && !access.backward) continue
+            val passage = access.takeIf { it.facility.isNotEmpty() || !it.forward || !it.backward }
             val ids = way.getJSONArray("nodes")
             val coords = way.getJSONArray("geometry")
             val points = ArrayList<Point>()
@@ -59,7 +53,7 @@ internal class WalkArea(val center: Point, val radius: Int, data: JSONObject) {
                 }
                 val a = previous
                 if (a != null && a !== v && a.point != v.point) {
-                    segments.add(Segment(a, v, label, stairs, direction))
+                    segments.add(Segment(a, v, label, stairs, passage))
                 }
                 points.add(v.point)
                 previous = v
@@ -102,8 +96,11 @@ internal class WalkArea(val center: Point, val radius: Int, data: JSONObject) {
         fun connect(a: Vertex, b: Vertex, road: Segment) {
             if (a === b) return
             val length = hypot((a.point.lon - b.point.lon) * xScale, (a.point.lat - b.point.lat) * 111195.0)
-            if (road.direction >= 0) graph.getOrPut(a) { mutableListOf() }.add(Edge(a, b, road.street, length))
-            if (road.direction <= 0) graph.getOrPut(b) { mutableListOf() }.add(Edge(b, a, road.street, length))
+            val passage = road.passage
+            fun label(reverse: Boolean) = if (passage == null || passage.facility.isBlank()) road.street
+                else passage.description(reverse)
+            if (passage?.forward != false) graph.getOrPut(a) { mutableListOf() }.add(Edge(a, b, label(false), length))
+            if (passage?.backward != false) graph.getOrPut(b) { mutableListOf() }.add(Edge(b, a, label(true), length))
         }
         // Split the two nearest segments at the actual projections, including a shared segment.
         val cuts = listOf(from, to).sortedBy { it.fraction }
@@ -116,32 +113,9 @@ internal class WalkArea(val center: Point, val radius: Int, data: JSONObject) {
             }
             connect(a, s.b, s)
         }
-        val costs = hashMapOf(from.vertex to 0.0)
-        val previous = HashMap<Vertex, Edge>()
-        val queue = PriorityQueue<Visit>(compareBy { it.cost })
-        queue.add(Visit(from.vertex, 0.0))
-        while (queue.isNotEmpty()) {
-            val next = queue.remove()
-            if (next.vertex === to.vertex) break
-            if (next.cost > costs.getValue(next.vertex)) continue
-            for (edge in graph[next.vertex].orEmpty()) {
-                val cost = next.cost + edge.length
-                if (cost >= (costs[edge.end] ?: Double.MAX_VALUE)) continue
-                previous[edge.end] = edge
-                costs[edge.end] = cost
-                queue.add(Visit(edge.end, cost))
-            }
-        }
-        val length = costs[to.vertex]?.roundToInt()
-        require(length != null && length >= 2) { "离线范围内没有连通步道，请调整选点或扩大范围" }
-        val edges = mutableListOf<Edge>()
-        var cursor = to.vertex
-        while (cursor !== from.vertex) {
-            val edge = previous.getValue(cursor)
-            if (edge.length > 0) edges.add(edge)
-            cursor = edge.start
-        }
-        edges.reverse()
+        val edges = WalkPaths(graph, from.vertex, to.vertex).to(to.vertex)
+        val length = edges.sumOf { it.length }.roundToInt()
+        require(length >= 2) { "离线范围内没有连通步道，请调整选点或扩大范围" }
         val points = listOf(from.vertex.point) + edges.map { it.end.point }
         val steps = mutableListOf<RoadStep>()
         for ((index, edge) in edges.withIndex()) {

@@ -175,12 +175,12 @@ fun MainActivity.toolsContent(body: LinearLayout) {
         Page.SETTINGS -> settings(body)
         Page.ABOUT -> {
             header(body, "方寸")
-            body.note("1.2.0  ·  MIT-NC 非商业许可")
+            body.note("1.3.0  ·  MIT-NC 非商业许可")
             body.add(label("数据范围", 16, ink, true))
             body.note("内置 ${network?.cities?.size ?: 0} 座城市的部分轨道交通、部分地面公交、地铁出入口及地标。数据截至 2026-12-28，步行接驳按直线估算，未计实时班次和停运情况。")
             body.add(label("隐私", 16, ink, true))
             body.note("搜索记录、收藏和密钥保留在本机。授权后自动定位，离开应用暂停。导航期间，方寸通过前台服务持续定位，直到导航结束。耳机播报使用系统语音引擎。")
-            body.note("街道图和地形图分别向 OpenStreetMap 和 OpenTopoMap 请求图块，下载步行路网时向 Overpass 发送所选中心和范围。内置在线步行、自行车和驾车规划向 FOSSGIS 发送起终点。在线偏航重算会向路线服务发送当前位置和终点。离线步行和直线指引在本机计算。选择高德、百度或腾讯后，底图、附近站点、地点搜索和路线规划会向所选服务商发送地图中心、缩放级别、查询词、坐标或起终点。")
+            body.note("街道图和地形图分别向 OpenStreetMap 和 OpenTopoMap 请求图块，下载步行路网或站内通道时向 Overpass 发送所选中心和范围，加载车道时发送前段路线采样点。所在车道在本机估算。内置在线步行、自行车和驾车规划向 FOSSGIS 发送起终点。在线偏航重算会向路线服务发送当前位置和终点。离线步行和直线指引在本机计算。选择高德、百度或腾讯后，底图、附近站点、地点搜索和路线规划会向所选服务商发送地图中心、缩放级别、查询词、坐标或起终点。")
             for (p in Provider.entries) {
                 body.entry(Icon.Link, "${p.label}地图 SDK 隐私政策", "在设置中删除对应 Android 密钥可撤回授权") {
                     open(Uri.parse(p.privacy))

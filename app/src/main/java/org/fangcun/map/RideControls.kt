@@ -93,7 +93,7 @@ class RideControls(private val host: MainActivity) {
                     if ((displayedRoad == null) != (road == null)) position.recenter()
                     if (road != null && road === displayedRoad && road.state.action == displayedAction &&
                         displayedStatus == trip.replanStatus && displayedJunction == road.state.junction &&
-                        displayedGuide == road.state.guide && refreshRoad != null) {
+                        displayedGuide == road.state.laneDiagram && refreshRoad != null) {
                         refreshRoad?.invoke()
                         overlays()
                     } else render()
@@ -135,6 +135,7 @@ class RideControls(private val host: MainActivity) {
             host.toast("这条路线缺少道路轨迹，请重新规划")
             return
         }
+        if (plan.driving) trip.laneAtlas = host.driveLanes.atlasFor(plan)
         app.pending = trip
         starting = true
         try {
@@ -222,6 +223,9 @@ class RideControls(private val host: MainActivity) {
         if (state.connection.isNotEmpty() && (end || state.remaining <= 2)) body.note(state.connection)
         if (state.connection.isEmpty() || !end && (state.remaining != 1 || state.reminder.isEmpty())) body.note(hint)
         if (state.index < 0) leg.entrance?.let { body.note("从${it.name}进站") }
+        if (state.index < 0 || state.remaining <= 2) {
+            stationEntry(body, leg, state.index >= 0, if (state.index < 0) leg.entrance else state.line.exit)
+        }
         if (state.remainingAfter > 0) {
             body.add(label("全程还需乘坐 ${state.remaining + state.remainingAfter} 站", 14, accent, true))
             body.gap()
@@ -269,7 +273,7 @@ class RideControls(private val host: MainActivity) {
         val state = road.state
         displayedAction = state.action
         displayedStatus = trip.replanStatus
-        displayedGuide = state.guide
+        displayedGuide = state.laneDiagram
         displayedJunction = state.junction
         val next = trip.nextLine
         val title = when {
@@ -300,10 +304,10 @@ class RideControls(private val host: MainActivity) {
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
         }
-        val laneLabel = state.guide?.let {
+        val laneLabel = state.laneDiagram?.let {
             label("", 12, if (topMode) 0xFFD9FAF0.toInt() else accent, true).oneLine()
         }
-        val laneView = state.guide?.let { LaneView(host, it, onBanner = topMode) }
+        val laneView = state.laneDiagram?.let { LaneView(host, it, road.leg.path) }
 
         val topBanner: View? = if (topMode) {
             col().apply {
@@ -345,7 +349,7 @@ class RideControls(private val host: MainActivity) {
                 })
                 if (laneView != null) {
                     gap(9)
-                    add(laneView, MATCH, dp(64))
+                    add(laneView, MATCH, dp(if (resources.configuration.screenHeightDp < 620) 82 else 115))
                     if (state.followingAdvice.isNotEmpty()) {
                         gap(5)
                         add(label(state.followingAdvice, 13, 0xFFE3FAF2.toInt(), true))
@@ -371,7 +375,7 @@ class RideControls(private val host: MainActivity) {
                 body.gap(6)
                 body.add(laneLabel)
                 body.gap(4)
-                body.add(laneView, MATCH, dp(74))
+                body.add(laneView, MATCH, dp(124))
                 if (state.followingAdvice.isNotEmpty()) {
                     body.gap(4)
                     body.add(label(state.followingAdvice, 14, ink, true))
@@ -439,8 +443,17 @@ class RideControls(private val host: MainActivity) {
         refreshRoad = {
             val live = road.state
             prompt.text = live.prompt
-            laneLabel?.text = live.lanePrompt
-            laneView?.distanceLeft = live.untilGuide
+            laneLabel?.text = live.lanePrompt ?: "当前路段 · ${live.roadLayout?.lanes?.size} 车道"
+            laneView?.update(live)
+            if (laneView != null) {
+                val status = when {
+                    live.estimatedLane != null -> "估算从左第 ${live.estimatedLane} 车道"
+                    live.roadLayout == null -> "所在车道未知"
+                    (app.positions.last?.accuracy ?: Float.MAX_VALUE) > 1.2f -> "定位精度不足"
+                    else -> "车道位置待确认"
+                }
+                laneView.status = status
+            }
             detail.text = trip.replanStatus.ifBlank { live.instruction }
             progress.progressFraction = ((road.length - live.remaining).toFloat() / road.length.coerceAtLeast(1)).coerceIn(0f, 1f)
             when {
@@ -522,6 +535,7 @@ class RideControls(private val host: MainActivity) {
                 body.add(button("记录停车位置", Icon.Car, plain = true) { saveParkedCar() })
             }
         }
+        if (next != null) stationEntry(body, next, false, road.leg.entrance)
         if (trip.transit != null) body.add(button("查看乘车进度", plain = true) { command(RideService.PREVIOUS) })
         if (!getSystemService(NotificationManager::class.java).areNotificationsEnabled()) notificationControls(body)
         RoadOverlay(topBanner, speedBadge, recenterPill)

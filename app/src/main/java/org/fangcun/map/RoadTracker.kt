@@ -26,8 +26,11 @@ data class RoadState(
     val untilGuide: Int = 0,
     val junction: Junction? = null,
     val exitRamp: Boolean = false,
-    val followingAdvice: String = ""
+    val followingAdvice: String = "",
+    val roadLayout: LaneGuide? = null,
+    val estimatedLane: Int? = null
 ) {
+    val laneDiagram get() = guide ?: roadLayout
     val prompt get() = if (untilAction > 0) "${distance(untilAction)}后$action" else action
     val lanePrompt get() = guide?.let { "${distance(untilGuide)}后 · 建议${it.recommendation}" }
     private val announceGuide get() = guide != null && untilGuide <= (if (exitRamp) 500 else 250)
@@ -66,6 +69,8 @@ data class RoadState(
 /** Match fixes to segments, retaining along-route distance even on sparsely sampled roads. */
 class RoadTracker(val leg: Leg, val target: String, val goal: Point = leg.path.last()) {
     val mode = leg.mode.routeMode
+    internal var laneAtlas: LaneAtlas? = null
+    private val position = LanePosition()
     private val destination = (if (mode.cycling) "骑行" else mode.label) + "至" + target
     private val path = leg.path
     private val scale = 111195.0
@@ -139,10 +144,16 @@ class RoadTracker(val leg: Leg, val target: String, val goal: Point = leg.path.l
         return Match(segment, bestAlong, bestGap, projected)
     }
 
+    internal fun expireLane() {
+        position.reset()
+        if (state.estimatedLane != null) state = state.copy(estimatedLane = null)
+    }
+
     fun update(point: Point?, accuracy: Float, now: Long, course: Float? = null) {
         if (state.phase == RoadPhase.ARRIVED) return
         if (point == null || accuracy > 40 || !accuracy.isFinite()) {
             awaySince = null
+            position.reset()
             state = RoadState(RoadPhase.WAITING, state.remaining, "等待精确定位", destination)
             return
         }
@@ -190,7 +201,9 @@ class RoadTracker(val leg: Leg, val target: String, val goal: Point = leg.path.l
         val reverseDistance = if (mode.cycling) 40.0 else 65.0
         val reversing = mode.vehicle && furthest - match.along > maxOf(reverseDistance, accuracy * 2.5)
         if (match.gap > maxOf(28.0, accuracy * 1.5) || reversing) {
-            if (state.guide != null) state = state.copy(guide = null, untilGuide = 0, followingAdvice = "")
+            position.reset()
+            if (state.laneDiagram != null) state = state.copy(guide = null, untilGuide = 0, followingAdvice = "",
+                roadLayout = null, estimatedLane = null)
             val since = awaySince ?: now
             awaySince = since
             if (now - since >= 3000) {
@@ -251,8 +264,14 @@ class RoadTracker(val leg: Leg, val target: String, val goal: Point = leg.path.l
         val junction = if (mode == RouteMode.DRIVE && next != null && until <= 300 && end > 0) {
             junctionAt(end, next.branches, next.turn == "掉头")
         } else null
+        val local = if (mode == RouteMode.DRIVE && accuracy <= 20 && match.gap <= 18) {
+            laneAtlas?.match(match.point, path[match.segment].bearingTo(path[match.segment + 1]), point)
+        } else null
+        val consistent = local?.takeIf { (guide == null || guide.lanes.size == it.road.layout.lanes.size) &&
+            until > 15 && (guide == null || untilGuide > 15) && abs(it.offset) <= 2.1 * it.road.layout.lanes.size }
+        val lane = position.update(consistent, course, accuracy, now)
         state = RoadState(RoadPhase.MOVING, left, action, instruction, until, path[end], match.segment,
-            match.point, mode, guide, untilGuide, junction, exitRamp, following)
+            match.point, mode, guide, untilGuide, junction, exitRamp, following, local?.road?.layout, lane)
     }
 
     private fun followingAdvice(index: Int, turn: Int): String {

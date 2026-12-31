@@ -56,6 +56,7 @@ class MapCanvas(context: Context, private val store: Storage, private val worker
     var showFavoriteNames = true
     var road: RoadTracker? = null
     internal var walkArea: WalkArea? = null
+    internal var stationStep: StationStep? = null
     var destinationRadius = 0
     var radiusCenter: Point? = null
 
@@ -1081,6 +1082,14 @@ class MapCanvas(context: Context, private val store: Storage, private val worker
                 dot(canvas, x, y, 5.4f, ink)
                 dot(canvas, x, y, 3.4f, halo)
             }
+        }
+        stationStep?.let { step ->
+            path.rewind()
+            for ((i, p) in step.path.withIndex()) {
+                if (i == 0) path.moveTo(view.x(p), view.y(p)) else path.lineTo(view.x(p), view.y(p))
+            }
+            stroke(canvas, halo, 9f)
+            stroke(canvas, 0xff00866b.toInt(), 6f)
         }
         val first = route.first().leg
         endpoint(canvas, view, first.accessStart ?: first.path.first(), "起", 0xff10856e.toInt())

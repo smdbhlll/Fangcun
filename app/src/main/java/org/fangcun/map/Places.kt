@@ -294,8 +294,11 @@ fun MainActivity.placeContent(body: LinearLayout) {
             }, 0, WRAP, 1f)
         }
     })
-    body.entry(Icon.Car, "停车场与停车位置") { parkingTools(place.point) }
     val gates = network?.gatesAt(place.point).orEmpty()
+    if (gates.isNotEmpty() || place.detail.startsWith("地铁 ·")) {
+        body.entry(Icon.Metro, "站内引导", "楼梯、扶梯和出入口通道") { stationGuide.open(place) }
+    }
+    body.entry(Icon.Car, "停车场与停车位置") { parkingTools(place.point) }
     if (gates.isNotEmpty()) {
         val here = searchOrigin
         body.note("地铁出入口 · 开放情况请以现场为准")

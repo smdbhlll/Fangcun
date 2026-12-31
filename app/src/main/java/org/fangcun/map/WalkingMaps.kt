@@ -16,6 +16,30 @@ import java.net.URLEncoder
 import javax.net.ssl.HttpsURLConnection
 import kotlin.concurrent.thread
 
+internal fun overpass(query: String): ByteArray {
+    val url = "https://overpass-api.de/api/interpreter?data=" + URLEncoder.encode(query, "UTF-8")
+    val request = URL(url).openConnection() as HttpsURLConnection
+    return try {
+        request.connectTimeout = 10000
+        request.readTimeout = 35000
+        request.setRequestProperty("User-Agent", "Fangcun/1.3.0 (Android; https://github.com/smdbhlll/Fangcun)")
+        require(request.responseCode == 200) { "路网服务暂时不可用，请稍后重试" }
+        request.inputStream.use { input ->
+            val buffer = ByteArray(16384)
+            val bytes = ByteArrayOutputStream()
+            while (true) {
+                val count = input.read(buffer)
+                if (count < 0) break
+                require(bytes.size() + count <= 5 * 1024 * 1024) { "该区域数据超过 5 MB，请缩小范围" }
+                bytes.write(buffer, 0, count)
+            }
+            bytes.toByteArray()
+        }
+    } finally {
+        request.disconnect()
+    }
+}
+
 /** One user-selected area independent of the tile cache. Only publish complete replacements. */
 internal class WalkingMaps(context: Context) {
     private val file = AtomicFile(File(context.filesDir, "walking.osm"))
@@ -62,27 +86,7 @@ internal class WalkingMaps(context: Context) {
 
     fun download(center: Point, radius: Int) = runTask {
         val query = "[out:json][timeout:25];way[highway](around:$radius,${center.coords()});out body geom;"
-        val url = "https://overpass-api.de/api/interpreter?data=" + URLEncoder.encode(query, "UTF-8")
-        val request = URL(url).openConnection() as HttpsURLConnection
-        val data = try {
-            request.connectTimeout = 10000
-            request.readTimeout = 35000
-            request.setRequestProperty("User-Agent", "Fangcun/1.2.0 (Android; https://github.com/smdbhlll/Fangcun)")
-            require(request.responseCode == 200) { "路网服务暂时不可用，请稍后重试" }
-            request.inputStream.use { input ->
-                val buffer = ByteArray(16384)
-                val bytes = ByteArrayOutputStream()
-                while (true) {
-                    val count = input.read(buffer)
-                    if (count < 0) break
-                    require(bytes.size() + count <= 5 * 1024 * 1024) { "此处道路密集，请缩小下载范围" }
-                    bytes.write(buffer, 0, count)
-                }
-                bytes.toByteArray()
-            }
-        } finally {
-            request.disconnect()
-        }
+        val data = overpass(query)
         val parsed = WalkArea(center, radius, JSONObject(data.decodeToString()))
         val stream = file.startWrite()
         try {
