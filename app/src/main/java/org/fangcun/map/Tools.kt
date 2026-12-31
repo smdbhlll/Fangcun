@@ -176,7 +176,7 @@ fun MainActivity.toolsContent(body: LinearLayout) {
         Page.SETTINGS -> settings(body)
         Page.ABOUT -> {
             header(body, "方寸")
-            body.note("1.4.0  ·  MIT-NC 非商业许可")
+            body.note("1.4.1  ·  MIT-NC 非商业许可")
             body.add(label("数据范围", 16, ink, true))
             body.note("内置 ${network?.cities?.size ?: 0} 座城市的部分轨道交通、部分地面公交、地铁出入口及地标。数据截至 2026-12-28，步行接驳按直线估算，未计实时班次和停运情况。")
             body.add(label("隐私", 16, ink, true))

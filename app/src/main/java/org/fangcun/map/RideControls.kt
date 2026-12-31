@@ -309,6 +309,13 @@ class RideControls(private val host: MainActivity) {
             label("", 12, if (topMode) 0xFFD9FAF0.toInt() else accent, true).oneLine()
         }
         val laneView = state.laneDiagram?.let { LaneView(host, it, road.leg.path) }
+        if (road.mode == RouteMode.DRIVE && state.laneDiagram == null) {
+            val loading = host.driveLanes.loading(trip.journey)
+            body.entry(Icon.Car, if (loading) "正在加载车道级导航…" else "加载车道级导航",
+                if (loading) "正在匹配沿途车道数据" else "显示建议车道和所在车道估算") {
+                if (!loading) host.driveLanes.request(trip.journey)
+            }
+        }
 
         val topBanner: View? = if (topMode) {
             col().apply {

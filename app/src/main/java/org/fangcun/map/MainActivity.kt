@@ -455,10 +455,14 @@ class MainActivity : Ui() {
         map.keepScreenOn = page == Page.RIDE
         if (page != rendered) {
             when (page) {
-                Page.RIDE -> if (rendered != Page.SATELLITES) position.recenter()
+                Page.RIDE -> {
+                    position.enterRide()
+                    if (rendered != Page.SATELLITES) position.recenter()
+                }
                 Page.PICK, Page.PLACE, Page.STATION, Page.PLAN, Page.DETAILS, Page.MEASURE -> position.pan()
                 else -> Unit
             }
+            if (rendered == Page.RIDE && page != Page.SATELLITES) position.exitRide()
             rendered = page
         }
         refreshSearch = null
@@ -544,6 +548,19 @@ class MainActivity : Ui() {
                     if (lp.topMargin != targetTop) {
                         lp.topMargin = targetTop
                         sat.layoutParams = lp
+                    }
+                }
+                position.compactDirectionPill()?.let { direction ->
+                    stage.addView(direction, FrameLayout.LayoutParams(WRAP, WRAP, Gravity.TOP or Gravity.END).apply {
+                        setMargins(dp(12), dp(14), dp(12), dp(8))
+                    })
+                    banner.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+                        val lp = direction.layoutParams as FrameLayout.LayoutParams
+                        val targetTop = banner.height + dp(14)
+                        if (lp.topMargin != targetTop) {
+                            lp.topMargin = targetTop
+                            direction.layoutParams = lp
+                        }
                     }
                 }
             }

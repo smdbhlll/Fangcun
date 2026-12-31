@@ -22,9 +22,11 @@ class MapPosition(private val host: MainActivity) {
     private var accuracyLabel: TextView? = null
     private var compactSatLabel: TextView? = null
     private var directionLabel: TextView? = null
+    private var directionControl: View? = null
     private var compassIcon: View? = null
     private val compass = Heading(host) { angle -> sensorAngle = angle; orient() }
-    private var follow = host.prefs.getBoolean("follow", false)
+    private var follow = host.prefs.getBoolean("follow", true)
+    private var followBeforeRide: Boolean? = null
     private var previewNorthUp = false
     private val rotate get() = follow && !previewNorthUp
     private fun direction(): String {
@@ -35,6 +37,15 @@ class MapPosition(private val host: MainActivity) {
             narrow -> "北向"
             else -> "北向锁定"
         }
+    }
+    private fun toggleDirection() {
+        follow = !rotate
+        previewNorthUp = false
+        host.prefs.edit().putBoolean("follow", follow).apply()
+        directionLabel?.text = direction()
+        directionControl?.contentDescription = "地图方向：${direction()}"
+        if (follow && sensorAngle == null) host.toast("等待方向传感器或移动方向")
+        orient()
     }
     fun updateCompass(bearing: Float) {
         lastBearing = bearing
@@ -140,6 +151,23 @@ class MapPosition(private val host: MainActivity) {
         else marker?.let { host.map.move(it, host.map.zoom, animate = true) }
         onCenteredChanged()
     }
+    fun enterRide() {
+        if (followBeforeRide == null) followBeforeRide = follow
+        follow = true
+        previewNorthUp = false
+        directionLabel?.text = direction()
+        directionControl?.contentDescription = "地图方向：${direction()}"
+        orient()
+    }
+    fun exitRide() {
+        val previous = followBeforeRide ?: return
+        followBeforeRide = null
+        follow = previous
+        previewNorthUp = false
+        directionLabel?.text = direction()
+        directionControl?.contentDescription = "地图方向：${direction()}"
+        orient()
+    }
     fun pan() {
         if (centered) {
             centered = false
@@ -239,9 +267,33 @@ class MapPosition(private val host: MainActivity) {
             }
         }
     }
+    fun compactDirectionPill(): View? = with(host) {
+        directionLabel = null
+        directionControl = null
+        compassIcon = null
+        if (!showBearing) return null
+        val control = row().apply {
+            card(11)
+            pad(10, 6)
+            minimumHeight = dp(32)
+            val icon = glyph(Icon.Compass, accent, 16).apply {
+                rotation = -lastBearing
+            }
+            compassIcon = icon
+            add(icon, dp(18), dp(18))
+            gap(5)
+            directionLabel = label(direction(), 12, accent, true).oneLine()
+            add(directionLabel!!, WRAP)
+            contentDescription = "地图方向：${direction()}"
+            hit(11) { toggleDirection() }
+        }
+        directionControl = control
+        return control
+    }
     fun controls(): View? = with(host) {
         accuracyLabel = null
         directionLabel = null
+        directionControl = null
         compassIcon = null
         if (!showBearing) return null
         row().apply {
@@ -256,14 +308,10 @@ class MapPosition(private val host: MainActivity) {
                 directionLabel = label(direction(), 13, accent, true).oneLine()
                 add(directionLabel!!, WRAP)
                 hit(14) {
-                    follow = !rotate
-                    previewNorthUp = false
-                    prefs.edit().putBoolean("follow", follow).apply()
-                    directionLabel?.text = direction()
-                    if (follow && sensorAngle == null) toast("等待方向传感器或移动方向")
-                    orient()
+                    toggleDirection()
                 }
             }
+            directionControl = bearing
             add(bearing, WRAP)
             add(View(context).apply { setBackgroundColor(0x4066948C) }, dp(1), dp(18))
             accuracyLabel = label("", 13, ink, true).oneLine().apply {

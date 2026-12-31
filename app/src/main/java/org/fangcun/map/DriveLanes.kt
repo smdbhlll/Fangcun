@@ -12,6 +12,8 @@ internal class DriveLanes(private val host: MainActivity) {
     private var samples = emptyList<LaneGuide>()
 
     fun atlasFor(plan: Journey) = if (plan === loaded) atlas else host.app.walkingMaps.area?.carLanes
+    fun loading(plan: Journey) = requested === plan
+    fun request(plan: Journey) = load(plan)
 
     fun entry(body: LinearLayout, plan: Journey) = with(host) {
         val leg = plan.legs.single()
@@ -27,8 +29,8 @@ internal class DriveLanes(private val host: MainActivity) {
         } else if (loaded === plan) {
             body.note("已载入 ${samples.size} 处车道断面。蓝车表示估算位置，车道线附近或精度不足时隐藏。")
         } else {
-            val action = if (plan.walkSource == WalkSource.LOCAL) "联网加载沿途车道" else "加载沿途车道"
-            body.entry(Icon.Car, action, "用于三维显示和所在车道估算 · 实验功能") {
+            val action = if (plan.walkSource == WalkSource.LOCAL) "联网加载车道级导航" else "加载车道级导航"
+            body.entry(Icon.Car, action, "显示建议车道并估算所在车道 · 实验功能") {
                 AlertDialog.Builder(dialogContext()).setTitle("加载沿途车道")
                     .setMessage("向 Overpass 发送前段路线采样点，最多 10 公里。仅本次路线使用。单向道路上，连续高精度定位可估算车道。地图可能存在偏移，请以实际标线为准。")
                     .setPositiveButton("加载") { _, _ -> load(plan) }.setNegativeButton("取消", null).show().styleDialog()
@@ -78,7 +80,9 @@ internal class DriveLanes(private val host: MainActivity) {
                     atlas = roads
                     samples = sections
                     loaded = plan
-                    app.ride?.takeIf { it.journey === plan }?.laneAtlas = roads
+                    val active = app.ride?.takeIf { it.journey === plan }
+                    active?.laneAtlas = roads
+                    if (active != null) app.changed?.invoke()
                 }.onFailure {
                     if (journey === plan) toast(if (it is IllegalArgumentException) it.message.orEmpty() else "车道下载失败，请稍后重试")
                 }

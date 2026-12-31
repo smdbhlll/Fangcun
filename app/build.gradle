@@ -28,8 +28,8 @@ android {
         applicationId 'org.fangcun.map'
         minSdk 26
         targetSdk 36
-        versionCode 19
-        versionName '1.4.0'
+        versionCode 20
+        versionName '1.4.1'
         ndk { abiFilters.addAll(architectures.keySet()) }
         manifestPlaceholders = [
             xiaomiAppId: providers.gradleProperty('xiaomiAppId').getOrElse(''),

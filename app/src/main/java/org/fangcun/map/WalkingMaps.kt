@@ -22,7 +22,7 @@ internal fun overpass(query: String): ByteArray {
     return try {
         request.connectTimeout = 10000
         request.readTimeout = 35000
-        request.setRequestProperty("User-Agent", "Fangcun/1.4.0 (Android; https://github.com/smdbhlll/Fangcun)")
+        request.setRequestProperty("User-Agent", "Fangcun/1.4.1 (Android; https://github.com/smdbhlll/Fangcun)")
         require(request.responseCode == 200) { "路网服务暂时不可用，请稍后重试" }
         request.inputStream.use { input ->
             val buffer = ByteArray(16384)
