@@ -4,13 +4,18 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.RectF
 import android.graphics.Typeface
 import android.view.View
+import android.view.ViewOutlineProvider
 
 /** A schematic of the incoming lanes. Only route choices are highlighted. */
-internal class LaneView(ui: Ui, guide: LaneGuide) : View(ui) {
+internal class LaneView(private val ui: Ui, guide: LaneGuide, private val onBanner: Boolean = false) : View(ui) {
     private val lanes = guide.lanes
     private val path = Path()
+    private val clipPath = Path()
+    private val clipRect = RectF()
+    private val cornerRadius = ui.dp(12).toFloat()
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         strokeJoin = Paint.Join.ROUND
         strokeCap = Paint.Cap.ROUND
@@ -25,19 +30,34 @@ internal class LaneView(ui: Ui, guide: LaneGuide) : View(ui) {
         }
 
     init {
-        background = ui.shape(ui.color(0xe5efec, 0x162725), 12)
+        background = if (onBanner) {
+            ui.shape(0xFF143631.toInt(), 12, 0x24FFFFFF, 1f)
+        } else {
+            ui.shape(ui.color(0xe5efec, 0x162725), 12)
+        }
+        outlineProvider = ViewOutlineProvider.BACKGROUND
+        clipToOutline = true
         contentDescription = lanes.mapIndexed { index, lane ->
             "第${index + 1}车道 " + lane.arrows + if (lane.recommended) " 推荐" else ""
         }.joinToString("，")
     }
 
     // y goes from 0 (far end) to 1 (near edge).
-    private fun edge(lane: Float, y: Float): Float =
-        width * (0.5f + (lane / lanes.size - 0.5f) * (0.74f + 0.24f * y))
+    private fun edge(lane: Float, y: Float): Float {
+        val span = minOf(width.toFloat(), ui.dp(112).toFloat() * lanes.size)
+        return width * 0.5f + span * (lane / lanes.size - 0.5f) * (0.74f + 0.24f * y)
+    }
 
     override fun onDraw(canvas: Canvas) {
         val h = height.toFloat()
+        clipRect.set(0f, 0f, width.toFloat(), h)
+        clipPath.rewind()
+        clipPath.addRoundRect(clipRect, cornerRadius, cornerRadius, Path.Direction.CW)
+        canvas.save()
+        canvas.clipPath(clipPath)
         paint.style = Paint.Style.FILL
+        val recColor = if (onBanner) 0xff00896e.toInt() else 0xff00765e.toInt()
+        val dimColor = if (onBanner) 0xff294348.toInt() else 0xff354c52.toInt()
         for ((i, lane) in lanes.withIndex()) {
             val left = i.toFloat()
             val right = left + 1f
@@ -47,7 +67,7 @@ internal class LaneView(ui: Ui, guide: LaneGuide) : View(ui) {
             path.lineTo(edge(right, 1f), h)
             path.lineTo(edge(left, 1f), h)
             path.close()
-            paint.color = if (lane.recommended) 0xff00765e.toInt() else 0xff354c52.toInt()
+            paint.color = if (lane.recommended) recColor else dimColor
             canvas.drawPath(path, paint)
         }
         // Move markings with route progress, including when updates are irregular.
@@ -62,10 +82,11 @@ internal class LaneView(ui: Ui, guide: LaneGuide) : View(ui) {
                 if (y1 < y2) canvas.drawLine(edge(i.toFloat(), y1), h * y1, edge(i.toFloat(), y2), h * y2, paint)
             }
         }
-        val scale = minOf(h / 80f, width * 0.76f / lanes.size / 46f)
+        val span = minOf(width.toFloat(), ui.dp(112).toFloat() * lanes.size)
+        val scale = minOf(h / 80f, span * 0.76f / lanes.size / 46f)
         for ((i, lane) in lanes.withIndex()) {
             paint.color = if (lane.recommended) Color.WHITE else 0xffc4d2d5.toInt()
-            paint.textSize = minOf(h * 0.18f, width * 0.6f / lanes.size)
+            paint.textSize = minOf(h * 0.18f, span * 0.6f / lanes.size)
             canvas.drawText((i + 1).toString(), edge(i + 0.5f, 0.83f), h * 0.91f, paint)
             canvas.save()
             canvas.translate(edge(i + 0.5f, 0.38f), h * 0.38f)
@@ -76,6 +97,7 @@ internal class LaneView(ui: Ui, guide: LaneGuide) : View(ui) {
             paint.style = Paint.Style.FILL
             canvas.restore()
         }
+        canvas.restore()
     }
 
     private fun drawArrow(canvas: Canvas, symbol: Char) {

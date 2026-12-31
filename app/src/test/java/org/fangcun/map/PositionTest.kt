@@ -74,4 +74,15 @@ class PositionTest {
         assertEquals(1, report.beidouUsed)
         assertEquals(Satellite(CONSTELLATION_BEIDOU, 9, 32f, true), report.signals.first())
     }
+
+    @Test fun satelliteSignalsPrioritizeUsedAndStrongerBeiDou() {
+        val report = SatelliteReport(listOf(
+            Satellite(CONSTELLATION_BEIDOU, 1, 0f, false),
+            Satellite(CONSTELLATION_GPS, 14, 40f, true),
+            Satellite(CONSTELLATION_BEIDOU, 21, 31f, true),
+            Satellite(CONSTELLATION_BEIDOU, 38, 45f, true),
+            Satellite(CONSTELLATION_BEIDOU, 5, 22f, false)
+        ))
+        assertEquals(listOf(38, 21, 14, 5, 1), report.signals.map { it.id })
+    }
 }

@@ -42,8 +42,8 @@ class LocationAccess(private val host: Ui) {
         }
     }
     fun settings(message: String, app: Boolean) {
-        AlertDialog.Builder(host).setMessage(message).setNegativeButton("取消", null)
-            .setPositiveButton("打开设置") { _, _ -> openSettings(app) }.show()
+        AlertDialog.Builder(host.dialogContext()).setMessage(message).setNegativeButton("取消", null)
+            .setPositiveButton("打开设置") { _, _ -> openSettings(app) }.show().apply { host.run { styleDialog() } }
     }
     fun openSettings(app: Boolean) {
         val intent = if (app) Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${host.packageName}"))
@@ -59,8 +59,9 @@ class LocationAccess(private val host: Ui) {
             request.launch(arrayOf(ACCESS_COARSE_LOCATION, ACCESS_FINE_LOCATION))
         }
         if (host.shouldShowRequestPermissionRationale(ACCESS_COARSE_LOCATION)) {
-            AlertDialog.Builder(host).setMessage("允许定位后可以追踪移动位置、按距离搜索和乘车提醒。建议开启精确位置。")
+            AlertDialog.Builder(host.dialogContext()).setMessage("允许定位后可以追踪移动位置、按距离搜索和乘车提醒。建议开启精确位置。")
                 .setNegativeButton("取消", null).setPositiveButton("继续") { _, _ -> ask() }.show()
+                .apply { host.run { styleDialog() } }
         } else ask()
     }
 }

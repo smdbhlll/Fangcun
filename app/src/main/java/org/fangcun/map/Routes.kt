@@ -2,6 +2,7 @@ package org.fangcun.map
 
 import android.app.AlertDialog
 import android.content.Intent
+import android.graphics.Color
 import android.net.Uri
 import android.view.Gravity
 import android.view.View
@@ -52,6 +53,7 @@ fun MainActivity.calculate() {
     chosen = 0
     plans = emptyList()
     routing = false
+    editingEndpoints = origin == null || destination == null
     val start = origin
     val end = destination
     val data = network
@@ -93,6 +95,7 @@ fun MainActivity.calculate() {
             }
             routing = false
             plans = result.getOrDefault(emptyList()).filter { it.legs.isNotEmpty() }
+            editingEndpoints = plans.isEmpty() && (origin == null || destination == null)
             if (plans.isEmpty()) routeMessage = result.exceptionOrNull()?.message ?: if (provider == null && mode == RouteMode.TRANSIT)
                 "内置线路未找到换乘方案，可改用其他出行方式或在线服务。" else "没有找到路线，请调整起终点。"
             if (page == Page.PLAN) {
@@ -175,8 +178,8 @@ private fun MainActivity.routeOptions(body: LinearLayout) {
                 .setSingleChoiceItems(labels.toTypedArray(), selected) { dialog, index ->
                     dialog.dismiss()
                     selectPreference(choices[index])
-                }.setNegativeButton("取消", null).show()
-        }.apply { contentDescription = "路线偏好，${routePreference.label}" }, dp(94))
+                }.setNegativeButton("取消", null).show().styleDialog()
+        }.apply { contentDescription = "路线偏好，${routePreference.label}" }, WRAP)
     })
 }
 
@@ -200,39 +203,139 @@ private fun routeTitles(plans: List<Journey>): List<String> {
     }
 }
 
+private fun stepIcon(step: String) = when {
+    "掉头" in step -> Icon.UTurn
+    "左" in step -> Icon.TurnLeft
+    "右" in step -> Icon.TurnRight
+    "到达" in step || "抵达" in step -> Icon.Pin
+    else -> Icon.Straight
+}
+
+private fun MainActivity.transitBadges(plan: Journey): View {
+    val legs = plan.legs.filter { it.mode.transit }
+    val strip = row()
+    val shown = legs.take(3)
+    shown.forEachIndexed { idx, leg ->
+        if (idx > 0) {
+            strip.add(label(" › ", 13, secondary, true), WRAP)
+        }
+        val bg = when {
+            leg.color != 0 -> withAlpha(leg.color, 255)
+            leg.mode == Mode.BUS -> 0xFFDA792A.toInt()
+            else -> jade
+        }
+        val shortName = leg.title.removePrefix("地铁")
+        strip.add(label(shortName, 12, Color.WHITE, true).oneLine().apply {
+            background = shape(bg, 6)
+            pad(7, 3)
+            maxWidth = dp(112)
+        }, WRAP)
+    }
+    if (legs.size > shown.size) {
+        strip.gap(4)
+        strip.add(label("+${legs.size - shown.size}", 12, secondary, true), WRAP)
+    } else if (plan.transfers == 0 && legs.isNotEmpty()) {
+        strip.gap(6)
+        strip.add(label("直达", 11, accent, true), WRAP)
+    }
+    return strip
+}
+
+fun MainActivity.planFooter(container: LinearLayout) {
+    val route = journey ?: return
+    if (needsBikeKey) return
+    val baseTitle = when {
+        app.ride != null -> "返回导航"
+        route.mode.vehicle -> "开始${route.mode.label}导航"
+        route.legs.all { it.mode == Mode.WALK } -> "开始步行导航"
+        else -> "开始乘车导航"
+    }
+    val ctaTitle = if (app.ride == null && route.minutes > 0) "$baseTitle（${route.minutes}分钟）" else baseTitle
+    container.gap(6)
+    container.add(View(this).apply { setBackgroundColor(border) }, MATCH, dp(1))
+    container.gap(8)
+    container.add(row().apply {
+        if (routeMode == RouteMode.TRANSIT) {
+            add(col().apply {
+                background = shape(mint, 13)
+                gravity = Gravity.CENTER
+                pad(10, 6)
+                minimumHeight = dp(46)
+                add(label("下车提醒", 12, accent, true).oneLine(), WRAP)
+                add(label(alertSummary().substringBefore(" · "), 10, secondary).oneLine(), WRAP)
+                hit(13) { rideAlerts() }
+            }, WRAP)
+            gap(8)
+        }
+        add(button(ctaTitle, Icon.Compass, primary = true) { rides.begin(route) }, 0, WRAP, 1f)
+    })
+}
+
 fun MainActivity.planContent(body: LinearLayout) {
     if (compactBar(body)) return
-    val title = when {
-        needsBikeKey -> "路线 · 电动车"
-        plannedProvider != null -> "路线 · " + plannedProvider?.label
-        routeMode == RouteMode.TRANSIT -> "路线 · 离线估算"
-        else -> "路线 · OSRM"
+    val serviceCaption = when {
+        needsBikeKey -> "电动车"
+        plannedProvider != null -> plannedProvider!!.label
+        routeMode == RouteMode.TRANSIT -> "离线估算"
+        else -> "OSRM"
     }
-    header(body, title, minimize())
-    body.add(row().apply {
-        background = shape(soft, 16)
-        pad(8, 2)
-        val fields = col()
-        for ((target, place) in listOf(Field.START to origin, Field.END to destination)) {
-            val start = target == Field.START
-            fields.add(row().apply {
-                add(glyph(Icon.Dot, if (start) accent else coral, 19), dp(28), dp(32))
-                val hint = if (start) "选择起点" else "选择终点"
-                add(label(place?.name ?: hint, 16, if (place != null) ink else secondary, place != null).oneLine(), 0, WRAP, 1f)
-                hit { search(target) }
-            }, MATCH, dp(46))
-            if (start) fields.add(View(context).apply { setBackgroundColor(0x2075938A) }, MATCH, dp(1))
-        }
-        add(fields, 0, WRAP, 1f)
-        add(iconButton(Icon.Swap, "交换起终点", accent) {
-            waitingForOrigin = false
-            val temp = origin
-            origin = destination
-            destination = temp
-            calculate()
-        }, dp(44), dp(54))
-    })
-    body.gap(10)
+    val compactEndpoints = plans.isNotEmpty() && !editingEndpoints && origin != null && destination != null
+    if (compactEndpoints) {
+        body.add(row().apply {
+            add(row().apply {
+                background = shape(soft, 14)
+                pad(10, 7)
+                minimumHeight = dp(42)
+                add(glyph(Icon.Dot, accent, 14), dp(16), dp(18))
+                gap(4)
+                add(label(origin!!.name, 14, ink, true).oneLine(), 0, WRAP, 1f)
+                add(label(" → ", 13, secondary), WRAP)
+                add(glyph(Icon.Dot, coral, 14), dp(16), dp(18))
+                gap(4)
+                add(label(destination!!.name, 14, ink, true).oneLine(), 0, WRAP, 1f)
+                gap(4)
+                add(iconButton(Icon.Swap, "交换起终点", accent) {
+                    waitingForOrigin = false
+                    val temp = origin
+                    origin = destination
+                    destination = temp
+                    calculate()
+                }, dp(34), dp(34))
+                hit(14) { editingEndpoints = true; render() }
+            }, 0, WRAP, 1f)
+            gap(4)
+            add(iconButton(if (stack.size > 2) Icon.Back else Icon.Close, "返回") { back() }, dp(38), dp(42))
+        })
+    } else {
+        val headerAction = if (plans.isNotEmpty() && editingEndpoints) {
+            button("收起", plain = true) { editingEndpoints = false; render() }.apply { pad(8, 0) }
+        } else minimize()
+        header(body, "路线 · $serviceCaption", headerAction)
+        body.add(row().apply {
+            background = shape(soft, 16)
+            pad(8, 2)
+            val fields = col()
+            for ((target, place) in listOf(Field.START to origin, Field.END to destination)) {
+                val start = target == Field.START
+                fields.add(row().apply {
+                    add(glyph(Icon.Dot, if (start) accent else coral, 19), dp(28), dp(32))
+                    val hint = if (start) "选择起点" else "选择终点"
+                    add(label(place?.name ?: hint, 16, if (place != null) ink else secondary, place != null).oneLine(), 0, WRAP, 1f)
+                    hit(12) { search(target) }
+                }, MATCH, dp(44))
+                if (start) fields.add(View(context).apply { setBackgroundColor(0x2075938A) }, MATCH, dp(1))
+            }
+            add(fields, 0, WRAP, 1f)
+            add(iconButton(Icon.Swap, "交换起终点", accent) {
+                waitingForOrigin = false
+                val temp = origin
+                origin = destination
+                destination = temp
+                calculate()
+            }, dp(44), dp(54))
+        })
+    }
+    body.gap(8)
     routeOptions(body)
     if (needsBikeKey) {
         body.note("电动自行车路线需要高德、百度或腾讯的 Web 服务密钥。")
@@ -243,7 +346,7 @@ fun MainActivity.planContent(body: LinearLayout) {
     if (routePreference == RoutePreference.AVOID) {
         body.note("避拥堵导航每 3 分钟将当前位置和终点发送至${plannedProvider?.label}，按最新推荐路线调整。")
     }
-    if (routing) body.note("正在规划路线…")
+    if (routing) body.loadingNote("正在规划路线…")
     if (routeMessage.isNotBlank()) {
         body.note(routeMessage)
         if (store.queryProvider != null || routeMode != RouteMode.TRANSIT) body.add(button("重新查询") { calculate() })
@@ -257,28 +360,37 @@ fun MainActivity.planContent(body: LinearLayout) {
             }
         }
     }
-    journey?.let { navigationButton(body, it) }
-    if (routeMode == RouteMode.TRANSIT && plans.isNotEmpty()) {
-        body.entry(Icon.Bus, "下车提醒", end = alertSummary()) { rideAlerts() }
-    }
     val titles = routeTitles(plans)
     plans.forEachIndexed { index, plan ->
+        val selected = index == chosen
         body.gap(8)
         val card = col().apply {
-            background = shape(if (index == chosen) mint else soft, 14)
-            pad(12, 12)
+            background = if (selected) shape(mint, 14, color(0x52006F5F, 0x5571E6C8), 1.5f) else shape(soft, 14)
+            pad(12, 10)
+            isSelected = selected
             add(row().apply {
-                add(label(titles[index], 16, if (index == chosen) accent else ink, true), 0, WRAP, 1f)
-                add(glyph(Icon.Next, accent, 17), dp(18), dp(20))
+                if (plan.mode == RouteMode.TRANSIT && plan.legs.any { it.mode.transit }) {
+                    add(transitBadges(plan), 0, WRAP, 1f)
+                } else {
+                    add(label(titles[index], 15, if (selected) accent else ink, true).oneLine(), 0, WRAP, 1f)
+                }
+                gap(8)
+                add(label(if (selected) "详情 ›" else "切换预览", 12, if (selected) accent else secondary, selected).oneLine(), WRAP)
             })
             gap(5)
             add(label(summary(plan), 13, secondary))
             if (plan.driving) trafficSummary(this, plan.legs.single())
-            hit {
-                chosen = index
-                expanded.clear()
-                show(Page.DETAILS)
-                fitRoute()
+            hit(14) {
+                if (selected) {
+                    expanded.clear()
+                    show(Page.DETAILS)
+                    fitRoute()
+                } else {
+                    chosen = index
+                    expanded.clear()
+                    render()
+                    fitRoute()
+                }
             }
         }
         body.add(card)
@@ -372,10 +484,31 @@ fun MainActivity.detailsContent(body: LinearLayout) {
                 entry(Icon.Walk, caption, "向 OSRM 发送本段起终点") { refineWalk(plan, index) }
             }
             if (leg.instructions.isNotEmpty()) {
-                for (step in leg.instructions) {
-                    gap(5)
-                    add(label(step, 14, secondary))
+                val collapsible = leg.instructions.size > 5
+                val stepKey = -1 - index
+                val stepsBox = col().apply {
+                    for (step in leg.instructions) {
+                        gap(5)
+                        add(row().apply {
+                            gravity = Gravity.TOP
+                            add(glyph(stepIcon(step), accent, 15), dp(18), dp(20))
+                            gap(6)
+                            add(label(step, 14, secondary), 0, WRAP, 1f)
+                        })
+                    }
                 }
+                if (collapsible) {
+                    val visible = stepKey in expanded
+                    val toggle = label(if (visible) "收起路线指引  ⌃" else "查看全部 ${leg.instructions.size} 步指引  ﹀", 14, accent, true)
+                    stepsBox.visibility = if (visible) View.VISIBLE else View.GONE
+                    toggle.hit(10) {
+                        if (!expanded.add(stepKey)) expanded.remove(stepKey)
+                        stepsBox.visibility = if (stepKey in expanded) View.VISIBLE else View.GONE
+                        toggle.text = if (stepKey in expanded) "收起路线指引  ⌃" else "查看全部 ${leg.instructions.size} 步指引  ﹀"
+                    }
+                    add(toggle, MATCH, dp(40))
+                }
+                add(stepsBox)
             }
             if (leg.stops.isNotEmpty()) {
                 val visible = index in expanded

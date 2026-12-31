@@ -1,12 +1,14 @@
 package org.fangcun.map
 
-import android.content.res.ColorStateList
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.RectF
 import android.location.GnssStatus
 import android.location.Location
 import android.location.LocationManager
 import android.view.Gravity
+import android.view.View
 import android.widget.LinearLayout
-import android.widget.ProgressBar
 import kotlin.math.roundToInt
 
 internal data class Satellite(val system: Int, val id: Int, val strength: Float, val used: Boolean,
@@ -44,8 +46,12 @@ internal class SatelliteReport(readings: List<Satellite>) {
     val beidouUsed = unique.count { it.used && it.system == GnssStatus.CONSTELLATION_BEIDOU }
     val beidou = unique.count { it.system == GnssStatus.CONSTELLATION_BEIDOU }
     val signals by lazy {
-        unique.sortedWith(compareByDescending<Satellite> { it.system == GnssStatus.CONSTELLATION_BEIDOU }
-            .thenBy { it.system }.thenBy { it.id })
+        unique.sortedWith(
+            compareByDescending<Satellite> { it.used }
+                .thenByDescending { it.system == GnssStatus.CONSTELLATION_BEIDOU }
+                .thenByDescending { it.strength.takeIf { s -> s.isFinite() } ?: -1f }
+                .thenBy { it.system }.thenBy { it.id }
+        )
     }
 }
 
@@ -204,32 +210,85 @@ internal class SatellitePanel(private val host: MainActivity) : LinearLayout(hos
     }
 }
 
-private class SignalRow(private val host: MainActivity) {
-    private val name = host.label("", 14)
-    private val level = host.label("", 14).apply { gravity = Gravity.CENTER }
-    private val state = host.label("", 13).apply { gravity = Gravity.END or Gravity.CENTER_VERTICAL }
-    private val meter = ProgressBar(host, null, android.R.attr.progressBarStyleHorizontal).apply {
-        max = 60
-        progressBackgroundTintList = ColorStateList.valueOf(host.soft)
+private class SignalBarView(private val host: MainActivity) : View(host) {
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val rect = RectF()
+    var ratio = 0f
+        set(value) {
+            val clamped = value.coerceIn(0f, 1f)
+            if (field == clamped) return
+            field = clamped
+            invalidate()
+        }
+    var fillColor = host.accent
+        set(value) {
+            if (field == value) return
+            field = value
+            invalidate()
+        }
+
+    override fun onDraw(canvas: Canvas) {
+        val h = height.toFloat()
+        val r = h / 2f
+        paint.color = host.soft
+        rect.set(0f, 0f, width.toFloat(), h)
+        canvas.drawRoundRect(rect, r, r, paint)
+        if (ratio > 0f) {
+            paint.color = fillColor
+            val w = maxOf(h, width * ratio)
+            rect.set(0f, 0f, w.coerceAtMost(width.toFloat()), h)
+            canvas.drawRoundRect(rect, r, r, paint)
+        }
     }
+}
+
+private class SignalRow(private val host: MainActivity) {
+    private val name = with(host) {
+        label("", 12, ink, true).oneLine().apply {
+            gravity = Gravity.CENTER
+            minWidth = dp(74)
+            pad(7, 3)
+        }
+    }
+    private val level = with(host) {
+        label("", 13, ink, true).oneLine().apply {
+            gravity = Gravity.END or Gravity.CENTER_VERTICAL
+            minWidth = dp(44)
+        }
+    }
+    private val state = with(host) {
+        label("", 12).oneLine().apply {
+            gravity = Gravity.END or Gravity.CENTER_VERTICAL
+            minWidth = dp(46)
+        }
+    }
+    private val meter = SignalBarView(host)
     val view = with(host) {
         row().apply {
-            pad(4, 7)
-            add(name, dp(94))
-            add(meter, 0, dp(12), 1f)
-            add(level, dp(40))
-            add(state, dp(58))
+            pad(4, 6)
+            add(name, WRAP)
+            gap(8)
+            add(meter, 0, dp(8), 1f)
+            gap(8)
+            add(level, WRAP)
+            gap(6)
+            add(state, WRAP)
         }
     }
     fun bind(signal: Satellite?) {
         view.visibility = if (signal == null) LinearLayout.GONE else LinearLayout.VISIBLE
         if (signal == null) return
+        val beidou = signal.system == GnssStatus.CONSTELLATION_BEIDOU
         val color = if (signal.used) host.accent else host.secondary
         val strength = signal.strength.takeIf { it.isFinite() && it >= 0 }?.roundToInt()
+        view.alpha = if (signal.used) 1f else 0.68f
         name.text = "${signal.name} ${signal.id}"
-        meter.progress = strength ?: 0
-        meter.progressTintList = ColorStateList.valueOf(color)
-        level.text = strength?.toString() ?: "—"
+        name.background = host.shape(if (beidou && signal.used) host.mint else host.soft, 6)
+        name.setTextColor(if (beidou && signal.used) host.accent else if (signal.used) host.ink else host.secondary)
+        meter.ratio = (strength ?: 0) / 60f
+        meter.fillColor = color
+        level.text = strength?.let { "$it dB" } ?: "—"
+        level.setTextColor(if (signal.used) host.ink else host.secondary)
         state.text = if (signal.used) "已参与" else "未参与"
         state.setTextColor(color)
     }

@@ -1,6 +1,7 @@
 package org.fangcun.map
 
 import android.location.Location
+import android.view.Gravity
 import android.view.View
 import android.widget.TextView
 
@@ -11,18 +12,34 @@ class MapPosition(private val host: MainActivity) {
     private var tracking = true
     var centered = true
         private set
+    var onCenteredChanged: () -> Unit = {}
     private var zoomToFix = true
     private var sensorAngle: Float? = null
+    private var lastBearing = 0f
     private var fix: Location? = null
     private var lastMarker: Point? = null
     private var pending: Page? = null
     private var accuracyLabel: TextView? = null
+    private var compactSatLabel: TextView? = null
     private var directionLabel: TextView? = null
+    private var compassIcon: View? = null
     private val compass = Heading(host) { angle -> sensorAngle = angle; orient() }
     private var follow = host.prefs.getBoolean("follow", false)
     private var previewNorthUp = false
     private val rotate get() = follow && !previewNorthUp
-    private fun direction() = if (rotate) "跟随朝向" else "北向锁定"
+    private fun direction(): String {
+        val narrow = host.resources.configuration.screenWidthDp < 395
+        return when {
+            rotate && narrow -> "朝向"
+            rotate -> "跟随朝向"
+            narrow -> "北向"
+            else -> "北向锁定"
+        }
+    }
+    fun updateCompass(bearing: Float) {
+        lastBearing = bearing
+        compassIcon?.rotation = -bearing
+    }
     private val searching get() = host.page == Page.SEARCH || host.page == Page.CITY
     private val riding get() = host.app.ride != null
     private val showBearing get() = (host.page == Page.HOME && (tracking || riding)) || host.page == Page.RIDE
@@ -35,6 +52,7 @@ class MapPosition(private val host: MainActivity) {
     }
     private val update: (Location?) -> Unit = update@{ location ->
         if (host.page == Page.SATELLITES && !tracking && !riding) return@update
+        val hadCurrent = current != null
         fix = location
         if (location != null || !feed.enabled) lastMarker = location?.point()
         location?.let {
@@ -47,6 +65,7 @@ class MapPosition(private val host: MainActivity) {
         }
         orient()
         refreshStatus()
+        if ((current != null) != hadCurrent) onCenteredChanged()
         host.overlays()
         host.refreshSearch?.invoke()
     }
@@ -109,6 +128,7 @@ class MapPosition(private val host: MainActivity) {
         previewNorthUp = host.page == Page.RIDE
         directionLabel?.text = direction()
         orient()
+        onCenteredChanged()
     }
     fun recenter() {
         centered = true
@@ -117,9 +137,15 @@ class MapPosition(private val host: MainActivity) {
         orient()
         zoomToFix = true
         if (current != null) fix?.let(::center)
-        else marker?.let { host.map.move(it, host.map.zoom) }
+        else marker?.let { host.map.move(it, host.map.zoom, animate = true) }
+        onCenteredChanged()
     }
-    fun pan() { centered = false }
+    fun pan() {
+        if (centered) {
+            centered = false
+            onCenteredChanged()
+        }
+    }
     fun start() {
         visible = true
         sync()
@@ -158,10 +184,9 @@ class MapPosition(private val host: MainActivity) {
         val angle = if (host.app.ride?.mode?.vehicle == true) course ?: sensorAngle else sensorAngle ?: course
         host.map.orientation(angle, showBearing && rotate, fix?.accuracy)
     }
-    private fun refreshStatus() {
-        val label = accuracyLabel ?: return
+    private fun statusText(): String {
         val report = feed.satellites
-        label.text = when {
+        return when {
             !host.locatable() -> "允许定位"
             !feed.enabled -> "开启定位"
             !host.precise() -> "大致位置"
@@ -175,6 +200,11 @@ class MapPosition(private val host: MainActivity) {
             else -> ""
         }
     }
+    private fun refreshStatus() {
+        val text = statusText()
+        accuracyLabel?.text = text
+        compactSatLabel?.text = text
+    }
     fun stopButton(): View? {
         if (!tracking || riding) return null
         return host.button("停止跟踪", plain = true) {
@@ -182,22 +212,50 @@ class MapPosition(private val host: MainActivity) {
             centered = false
             fix = null
             lastMarker = null
+            onCenteredChanged()
             host.back()
+        }
+    }
+    fun compactSatellitePill(): View? = with(host) {
+        compactSatLabel = null
+        if (!showBearing) return null
+        row().apply {
+            card(11)
+            pad(10, 6)
+            minimumHeight = dp(32)
+            add(View(context).apply {
+                background = shape(if (current != null) 0xFF07976D.toInt() else secondary, 4)
+            }, dp(7), dp(7))
+            gap(6)
+            val txt = label(statusText(), 12, ink, true).oneLine()
+            compactSatLabel = txt
+            add(txt, WRAP)
+            hit(11) {
+                when {
+                    !locatable() -> locate()
+                    !feed.enabled -> access.openSettings(false)
+                    else -> show(Page.SATELLITES)
+                }
+            }
         }
     }
     fun controls(): View? = with(host) {
         accuracyLabel = null
         directionLabel = null
+        compassIcon = null
         if (!showBearing) return null
         row().apply {
             card(14)
             val bearing = row().apply {
-                pad(10, 0)
-                add(glyph(Icon.Compass, accent, 18), dp(20), dp(22))
+                pad(10, 8)
+                minimumHeight = dp(40)
+                val icon = glyph(Icon.Compass, accent, 17).apply { rotation = -lastBearing }
+                compassIcon = icon
+                add(icon, dp(19), dp(20))
                 gap(4)
-                directionLabel = label(direction(), 13, accent, true)
+                directionLabel = label(direction(), 13, accent, true).oneLine()
                 add(directionLabel!!, WRAP)
-                hit {
+                hit(14) {
                     follow = !rotate
                     previewNorthUp = false
                     prefs.edit().putBoolean("follow", follow).apply()
@@ -206,11 +264,14 @@ class MapPosition(private val host: MainActivity) {
                     orient()
                 }
             }
-            add(bearing, WRAP, dp(44))
+            add(bearing, WRAP)
             add(View(context).apply { setBackgroundColor(0x4066948C) }, dp(1), dp(18))
-            accuracyLabel = label("", 13, ink, true).apply {
-                pad(12, 0)
-                hit {
+            accuracyLabel = label("", 13, ink, true).oneLine().apply {
+                pad(10, 8)
+                minimumHeight = dp(40)
+                maxWidth = (resources.displayMetrics.widthPixels - dp(200)).coerceAtLeast(dp(108))
+                gravity = Gravity.CENTER_VERTICAL
+                hit(14) {
                     when {
                         !locatable() -> locate()
                         !feed.enabled -> access.openSettings(false)
@@ -218,7 +279,7 @@ class MapPosition(private val host: MainActivity) {
                     }
                 }
             }
-            add(accuracyLabel!!, WRAP, dp(44))
+            add(accuracyLabel!!, WRAP)
             refreshStatus()
         }
     }

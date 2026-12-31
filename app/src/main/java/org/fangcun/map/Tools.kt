@@ -3,13 +3,13 @@ package org.fangcun.map
 import android.app.AlertDialog
 import android.content.Context
 import android.content.pm.PackageManager
+import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
 import android.text.InputType
 import android.text.SpannableString
 import android.text.method.LinkMovementMethod
 import android.text.style.URLSpan
-import android.view.ContextThemeWrapper
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -23,15 +23,25 @@ private val Provider.privacy get() = when (this) {
 }
 private val Provider.androidKeyName get() = if (this == Provider.BAIDU) "Android AK" else "Android Key"
 
-fun MainActivity.dialogContext(): Context = ContextThemeWrapper(this,
-    if (dark) android.R.style.Theme_Material_Dialog_Alert else android.R.style.Theme_Material_Light_Dialog_Alert)
-
 fun MainActivity.toolsContent(body: LinearLayout) {
     when (page) {
         Page.STARS -> {
             header(body, "收藏")
             if (store.favorites.isEmpty()) body.note("搜索地点或长按地图，点「收藏」保存常用地点。")
-            for (place in store.favorites) body.entry(Icon.Star, place.name, place.detail, place.city) { select(place) }
+            else body.note("点按查看位置，长按可重命名或取消收藏。")
+            for (place in store.favorites) body.entry(Icon.Star, place.name, place.detail, place.city, onLongPress = {
+                val name = fieldView("收藏名称").apply { setText(place.name); selectAll() }
+                AlertDialog.Builder(dialogContext()).setTitle("管理收藏").setView(paddedInput(name))
+                    .setPositiveButton("保存") { _, _ ->
+                        store.saveFavorite(place.copy(name = name.text.toString().trim().ifEmpty { place.name }))
+                        render()
+                    }
+                    .setNeutralButton("取消收藏") { _, _ ->
+                        store.saveFavorite(place, true)
+                        render()
+                    }
+                    .setNegativeButton("取消", null).show().styleDialog(destructiveNeutral = true)
+            }) { select(place) }
         }
         Page.TOOLS -> {
             header(body, "工具")
@@ -117,9 +127,24 @@ fun MainActivity.toolsContent(body: LinearLayout) {
             })
         }
         Page.PICK -> {
+            val pickAction = when (field) { Field.START -> "使用准星位置作为起点"; Field.END -> "使用准星位置作为终点"; else -> "使用准星位置" }
             header(body, when (field) { Field.START -> "选择起点"; Field.END -> "选择终点"; else -> "地图选点" })
-            body.note("点按地图选取地点，也可以移动地图后使用中心点。")
-            body.add(button("使用地图中心", Icon.Pin, true) { choose(Place("地图选点", map.center, city)) })
+            body.add(col().apply {
+                background = shape(soft, 14)
+                pad(12, 10)
+                val titleView = label("地图选点", 15, ink, true).oneLine()
+                val coordView = label(map.center.coords(), 12, secondary).oneLine()
+                pickTitleLabel = titleView
+                pickCoordLabel = coordView
+                add(titleView)
+                gap(3)
+                add(coordView)
+            })
+            updatePickInfo()
+            body.note("拖动地图对准中心准星，或直接点按目标位置。")
+            body.add(button(pickAction, Icon.Pin, true) {
+                choose(Place(pickTitleLabel?.text?.toString()?.takeIf { it.isNotBlank() } ?: "地图选点", map.center, city))
+            })
         }
         Page.MEASURE -> {
             header(body, "测距")
@@ -155,7 +180,7 @@ fun MainActivity.toolsContent(body: LinearLayout) {
             body.entry(Icon.Link, "反馈地图问题") { open(Uri.parse("https://www.openstreetmap.org/fixthemap")) }
             body.entry(Icon.Info, "查看许可") {
                 val license = assets.open("LICENSE").bufferedReader().use { it.readText() }
-                AlertDialog.Builder(dialogContext()).setMessage(license).setPositiveButton("关闭", null).show()
+                AlertDialog.Builder(dialogContext()).setMessage(license).setPositiveButton("关闭", null).show().styleDialog()
             }
         }
         else -> Unit
@@ -175,7 +200,7 @@ fun MainActivity.switchProvider() {
             }
         }
         .setNeutralButton("设置") { _, _ -> show(Page.SETTINGS) }
-        .setNegativeButton("取消", null).show()
+        .setNegativeButton("取消", null).show().styleDialog()
 }
 
 private fun MainActivity.settings(body: LinearLayout) {
@@ -244,26 +269,45 @@ private fun MainActivity.editKey(p: Provider, native: Boolean = false) {
         notice.setSpan(URLSpan(p.privacy), notice.length - policy.length, notice.length, 0)
         val content = col().apply {
             pad(20, 8)
-            add(label("包名  $packageName", 14, ink).apply { setTextIsSelectable(true) })
-            if (p != Provider.TENCENT) {
-                add(label("签名 SHA1\n${signatureSha1()}", 13, ink).apply { setTextIsSelectable(true) })
+            fun copyBox(caption: String, value: String) = row().apply {
+                background = shape(soft, 12)
+                pad(12, 9)
+                add(col().apply {
+                    add(label(caption, 11, secondary))
+                    gap(2)
+                    add(label(value, 13, ink, true).oneLine().apply {
+                        typeface = Typeface.MONOSPACE
+                        setTextIsSelectable(true)
+                    })
+                }, 0, WRAP, 1f)
+                gap(8)
+                add(label("复制", 12, accent, true).apply {
+                    background = shape(mint, 8)
+                    pad(10, 6)
+                    hit(8) { copyText(caption, value) }
+                }, WRAP)
             }
-            gap(8)
-            add(label("", 14, ink).apply { text = notice; movementMethod = LinkMovementMethod.getInstance() })
+            add(copyBox("包名", packageName))
+            if (p != Provider.TENCENT) {
+                gap(7)
+                add(copyBox("签名 SHA1", signatureSha1()))
+            }
+            gap(10)
+            add(label("", 13, secondary).apply { text = notice; movementMethod = LinkMovementMethod.getInstance() })
             gap(10)
             add(input)
         }
         dialog.setView(ScrollView(this).apply { addView(content) }).setPositiveButton("同意并启用", null)
     } else {
         dialog.setMessage(if (existing) "填写新密钥以替换已保存的密钥。" else "请开通静态地图、地点检索及所需的公交、步行、自行车、电动自行车和驾车规划权限。")
-            .setView(input).setPositiveButton("保存", null)
+            .setView(paddedInput(input)).setPositiveButton("保存", null)
     }
     if (existing) dialog.setNeutralButton("删除密钥") { _, _ ->
         store.setKey(p, "", native)
         render()
         if (native) VectorLayer.revoke(this, p)
     }
-    val shown = dialog.show()
+    val shown = dialog.show().styleDialog(destructiveNeutral = existing)
     shown.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
         val value = input.text.toString().trim()
         if (value.isBlank()) {

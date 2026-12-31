@@ -1,5 +1,11 @@
 package org.fangcun.map
 
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
+import android.view.View
 import android.widget.LinearLayout
 import org.json.JSONObject
 
@@ -59,6 +65,72 @@ internal fun tencentTraffic(path: List<Point>, speeds: List<JSONObject>) = build
             else -> null
         }
         appendSpan(path, 0, from / 2, to / 2, flow)
+    }
+}
+
+internal fun Ui.flowBadgeColors(flow: Flow): Pair<Int, Int> = when (flow) {
+    Flow.FREE -> color(0xE3F5EF, 0x1D423A) to color(0x006F5F, 0x71E6C8)
+    Flow.SLOW -> color(0xFFF3DB, 0x3D2E14) to color(0xB57200, 0xFFD27D)
+    Flow.BUSY -> color(0xFDEAE8, 0x42211E) to color(0xC93529, 0xFF968C)
+    Flow.BLOCKED -> color(0xF8E4EC, 0x3E1B2B) to color(0x881F4A, 0xF09BBF)
+}
+
+/** Integrated traffic-colored capsule progress bar with live position cursor. */
+internal class TrafficProgressView(
+    private val ui: Ui,
+    private val spans: List<TrafficSpan>
+) : View(ui) {
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val clipPath = Path()
+    private val barRect = RectF()
+    private val totalTrafficMeters = spans.sumOf { it.meters }.coerceAtLeast(1)
+    var progressFraction = 0f
+        set(value) {
+            val clamped = value.coerceIn(0f, 1f)
+            if (field == clamped) return
+            field = clamped
+            invalidate()
+        }
+
+    override fun onDraw(canvas: Canvas) {
+        val w = width.toFloat()
+        val h = height.toFloat()
+        if (w <= 0f || h <= 0f) return
+        val barH = ui.dp(6).toFloat()
+        val top = (h - barH) / 2f
+        val radius = barH / 2f
+        barRect.set(0f, top, w, top + barH)
+        clipPath.rewind()
+        clipPath.addRoundRect(barRect, radius, radius, Path.Direction.CW)
+        canvas.save()
+        canvas.clipPath(clipPath)
+        paint.style = Paint.Style.FILL
+        if (spans.isEmpty()) {
+            paint.color = ui.color(0xDDE8E5, 0x26403D)
+            canvas.drawRect(barRect, paint)
+            paint.color = ui.accent
+            canvas.drawRect(0f, top, w * progressFraction, top + barH, paint)
+        } else {
+            var x = 0f
+            for (span in spans) {
+                val segW = w * (span.meters.toFloat() / totalTrafficMeters)
+                paint.color = span.flow.color
+                canvas.drawRect(x, top, x + segW + 0.5f, top + barH, paint)
+                x += segW
+            }
+            if (progressFraction > 0f) {
+                paint.color = 0xFF9BA8AA.toInt()
+                canvas.drawRect(0f, top, w * progressFraction, top + barH, paint)
+            }
+        }
+        canvas.restore()
+        val cursorR = ui.dp(5).toFloat()
+        val cx = (w * progressFraction).coerceIn(cursorR + ui.dp(1), (w - cursorR - ui.dp(1)).coerceAtLeast(cursorR))
+        val cy = h / 2f
+        paint.color = Color.WHITE
+        canvas.drawCircle(cx, cy, cursorR + ui.dp(1).toFloat(), paint)
+        paint.color = ui.jade
+        canvas.drawCircle(cx, cy, cursorR - ui.dp(1).toFloat(), paint)
     }
 }
 

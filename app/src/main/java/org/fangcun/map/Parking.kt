@@ -27,14 +27,14 @@ internal fun MainActivity.saveParkedCar(point: Point? = searchOrigin) {
     if (point == null) return toast("请等待定位，或在地图上长按选择停车点")
     val note = fieldView("楼层、车位号（可选）")
     val title = if (store.parked == null) "记录停车位置" else "更新停车位置"
-    AlertDialog.Builder(dialogContext()).setTitle(title).setMessage(point.coords()).setView(note)
+    AlertDialog.Builder(dialogContext()).setTitle(title).setMessage(point.coords()).setView(paddedInput(note))
         .setPositiveButton("保存") { _, _ ->
             val time = SimpleDateFormat("MM-dd HH:mm", Locale.CHINA).format(Date())
             val detail = listOf(time, note.text.toString().trim()).filter { it.isNotBlank() }.joinToString(" · ")
             store.saveParking(Place("我的停车位置", point, city, detail))
             render()
             toast("已保存停车位置")
-        }.setNegativeButton("取消", null).show()
+        }.setNegativeButton("取消", null).show().styleDialog()
 }
 
 internal fun MainActivity.parkingTools(point: Point? = null) {
@@ -60,13 +60,13 @@ internal fun MainActivity.parkingTools(point: Point? = null) {
     menu["记录当前停车位置"] = { saveParkedCar() }
     AlertDialog.Builder(dialogContext()).setTitle(saved?.detail ?: "停车与寻车")
         .setItems(menu.keys.toTypedArray()) { _, index -> menu.values.elementAt(index)() }
-        .setNegativeButton("取消", null).show()
+        .setNegativeButton("取消", null).show().styleDialog()
 }
 
 internal fun MainActivity.findParking(center: Point, asDestination: Boolean = false) {
     val provider = store.queryProvider
     val progress = AlertDialog.Builder(dialogContext()).setMessage("正在查找附近停车场…")
-        .setNegativeButton("取消", null).show()
+        .setNegativeButton("取消", null).show().styleDialog()
     worker.execute {
         val results = runCatching {
             val online = provider?.let { p -> runCatching { store.online(p).parking(center) }.getOrNull() }.orEmpty()
@@ -89,7 +89,7 @@ internal fun MainActivity.findParking(center: Point, asDestination: Boolean = fa
                         destination = place
                         calculate()
                     } else select(place)
-                }.setNegativeButton("取消", null).show()
+                }.setNegativeButton("取消", null).show().styleDialog()
         }
     }
 }

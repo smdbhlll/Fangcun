@@ -1,5 +1,9 @@
 package org.fangcun.map
 
+import android.app.AlertDialog
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Canvas
 import android.graphics.Color
@@ -8,9 +12,11 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
 import android.text.TextUtils
+import android.view.ContextThemeWrapper
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewOutlineProvider
 import android.widget.*
 import androidx.activity.ComponentActivity
 import androidx.core.graphics.PathParser
@@ -50,7 +56,9 @@ enum class Icon(val path: String) {
     Check("M4 12L10 18L20 6"),
     Link("M13 4H20V11M20 4L10 14M9 5H4V20H19V15"),
     Dot("M12 7A5 5 0 1 0 12 17A5 5 0 1 0 12 7"),
-    Info("M12 3A9 9 0 1 0 12 21A9 9 0 1 0 12 3M12 11V16M12 7.5V8")
+    Info("M12 3A9 9 0 1 0 12 21A9 9 0 1 0 12 3M12 11V16M12 7.5V8"),
+    Copy("M9 9H19V20H9Z M15 9V5H5V15H9"),
+    Headphones("M4 16V12A8 8 0 0 1 20 12V16M4 14H7V20H4ZM17 14H20V20H17Z")
 }
 
 abstract class Ui : ComponentActivity() {
@@ -62,23 +70,44 @@ abstract class Ui : ComponentActivity() {
     val mint get() = color(0xE3F5EF, 0x1F4943)
     val soft get() = color(0xF2F6F5, 0x233A37)
     val coral get() = color(0xCF5133, 0xFF9A86)
+    val dangerBg get() = color(0xFDECE8, 0x3A2422)
+    val border get() = if (dark) 0x28AAE8D7 else 0x16142C29
     val jade = 0xFF007665.toInt()
     fun color(day: Int, night: Int) = (if (dark) night else day) or Color.BLACK
     fun dp(d: Int) = (d * resources.displayMetrics.density).roundToInt()
-    fun shape(fill: Int, radius: Int = 14) = GradientDrawable().apply {
+    fun dialogContext(): Context = ContextThemeWrapper(this,
+        if (dark) android.R.style.Theme_Material_Dialog_Alert else android.R.style.Theme_Material_Light_Dialog_Alert)
+    fun AlertDialog.styleDialog(destructiveNeutral: Boolean = false): AlertDialog = apply {
+        window?.setBackgroundDrawable(shape(paper, 20, if (dark) border else 0, 1f))
+        getButton(AlertDialog.BUTTON_POSITIVE)?.setTextColor(accent)
+        getButton(AlertDialog.BUTTON_NEGATIVE)?.setTextColor(secondary)
+        getButton(AlertDialog.BUTTON_NEUTRAL)?.setTextColor(if (destructiveNeutral) coral else accent)
+    }
+    fun copyText(name: String, value: String) {
+        getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText(name, value))
+        toast("已复制$name")
+    }
+    fun shape(fill: Int, radius: Int = 14, strokeColor: Int = 0, strokeWidthDp: Float = 1f) = GradientDrawable().apply {
         setColor(fill)
         cornerRadius = dp(radius).toFloat()
+        if (strokeColor != 0) setStroke((strokeWidthDp * resources.displayMetrics.density).roundToInt().coerceAtLeast(1), strokeColor)
     }
-    fun View.hit(action: () -> Unit) {
-        foreground = RippleDrawable(ColorStateList.valueOf(0x26609282), null, shape(Color.WHITE, 14))
+    fun View.hit(radius: Int = 14, action: () -> Unit) {
+        val ripple = if (dark) 0x3371E6C8 else 0x26609282
+        foreground = RippleDrawable(ColorStateList.valueOf(ripple), null, shape(Color.WHITE, radius))
         isFocusable = true
         setOnClickListener { action() }
     }
     fun View.pad(x: Int, y: Int = x) = setPadding(dp(x), dp(y), dp(x), dp(y))
     fun View.card(radius: Int = 18) {
-        background = shape(paper, radius)
+        background = shape(paper, radius, if (dark) border else 0, 1f)
+        outlineProvider = ViewOutlineProvider.BACKGROUND
         elevation = dp(5).toFloat()
         isClickable = true
+    }
+    fun paddedInput(view: View) = col().apply {
+        pad(20, 8)
+        add(view)
     }
     fun row() = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
     fun col() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -120,26 +149,54 @@ abstract class Ui : ComponentActivity() {
     }
     fun iconButton(icon: Icon, desc: String, tone: Int = ink, action: () -> Unit) = glyph(icon, tone).apply {
         contentDescription = desc
-        hit(action)
+        hit(14, action)
     }
     fun button(title: String, icon: Icon? = null, primary: Boolean = false, plain: Boolean = false,
-               action: () -> Unit) = row().apply {
-        val tone = if (primary) Color.WHITE else if (plain) ink else accent
-        if (!plain) background = shape(if (primary) jade else mint, 14)
+               danger: Boolean = false, action: () -> Unit) = row().apply {
+        val tone = when {
+            primary -> Color.WHITE
+            danger -> coral
+            plain -> ink
+            else -> accent
+        }
+        if (!plain) background = shape(when {
+            primary -> jade
+            danger -> dangerBg
+            else -> mint
+        }, 14)
         gravity = Gravity.CENTER
-        minimumHeight = dp(48)
+        minimumHeight = dp(46)
+        pad(10, 6)
         if (icon != null) {
             add(glyph(icon, tone, 20), dp(21), dp(24))
             gap(5)
         }
         add(label(title, 15, tone, true).oneLine(), WRAP)
-        hit(action)
+        hit(14, action)
+    }
+    fun LinearLayout.dragHandle() {
+        add(row().apply {
+            gravity = Gravity.CENTER
+            pad(0, 2)
+            add(View(context).apply { background = shape(if (dark) 0x4DAAC2BE else 0x45526B68, 2) }, dp(36), dp(4))
+        })
+        gap(4)
+    }
+    fun LinearLayout.loadingNote(text: String) {
+        add(row().apply {
+            pad(4, 10)
+            add(ProgressBar(context, null, android.R.attr.progressBarStyleSmall).apply {
+                indeterminateTintList = ColorStateList.valueOf(accent)
+            }, dp(16), dp(16))
+            gap(8)
+            add(label(text, 13, secondary), 0, WRAP, 1f)
+        })
     }
     fun LinearLayout.note(text: String) {
         add(label(text, 13, secondary).apply { pad(4, 9) })
     }
     fun LinearLayout.entry(icon: Icon, title: String, detail: String = "", end: String = "",
-                           selected: Boolean = false, action: () -> Unit) {
+                           selected: Boolean = false, onLongPress: (() -> Unit)? = null, action: () -> Unit) {
         add(row().apply {
             pad(4, 9)
             minimumHeight = dp(53)
@@ -155,7 +212,8 @@ abstract class Ui : ComponentActivity() {
             if (end.isNotEmpty()) add(label(end, 13, secondary).oneLine(), WRAP)
             gap(4)
             add(glyph(if (selected) Icon.Check else Icon.Next, if (selected) accent else secondary, 17), dp(18), dp(22))
-            hit(action)
+            hit(12, action)
+            if (onLongPress != null) setOnLongClickListener { onLongPress(); true }
         })
     }
     fun LinearLayout.options(choices: List<String>, current: Int, select: (Int) -> Unit) {
@@ -163,11 +221,14 @@ abstract class Ui : ComponentActivity() {
             background = shape(soft, 15)
             pad(4)
             choices.forEachIndexed { index, choice ->
-                add(label(choice, 14, if (index == current) accent else secondary, index == current).apply {
+                add(label(choice, 14, if (index == current) accent else secondary, index == current).oneLine().apply {
                     if (index == current) background = shape(paper, 12)
                     gravity = Gravity.CENTER
-                    hit { if (index != current) select(index) }
-                }, 0, dp(42), 1f)
+                    minimumHeight = dp(40)
+                    pad(4, 8)
+                    isSelected = index == current
+                    hit(12) { if (index != current) select(index) }
+                }, 0, WRAP, 1f)
             }
         })
     }

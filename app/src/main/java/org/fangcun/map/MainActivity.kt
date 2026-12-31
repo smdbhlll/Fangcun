@@ -3,9 +3,11 @@ package org.fangcun.map
 import android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN
 import android.content.Intent
 import android.content.res.Configuration
+import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.inputmethod.InputMethodManager
 import android.widget.*
@@ -14,6 +16,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import java.util.concurrent.Executors
+import kotlin.math.abs
 
 enum class Page { HOME, CITY, SEARCH, PICK, PLACE, STARS, TOOLS, SATELLITES, STYLE, MEASURE, SETTINGS, ABOUT, PLAN, DETAILS, RIDE }
 enum class Field { PLACE, START, END }
@@ -53,10 +56,16 @@ class MainActivity : Ui() {
     @Volatile var searchRevision = 0
     var expanded = mutableSetOf<Int>()
     var compact = false
+    var editingEndpoints = false
     var points = mutableListOf<Point>()
     private var cityLabel: TextView? = null
     private var mapStatus: String? = null
     private var mapNotice: TextView? = null
+    var pickTitleLabel: TextView? = null
+    var pickCoordLabel: TextView? = null
+    private var locateButton: View? = null
+    private var topRideBanner: View? = null
+    private var rideRecenterView: View? = null
     var city = "北京"
     private var hudHidden = false
     val wide get() = resources.configuration.screenWidthDp >= 670
@@ -123,9 +132,25 @@ class MainActivity : Ui() {
                 else -> Unit
             }
         }
-        map.onMove = ::updateCity
+        map.onMove = {
+            updateCity()
+            if (page == Page.PICK) updatePickInfo()
+        }
+        map.onPickRoute = { idx ->
+            if (page == Page.PLAN && idx in plans.indices && idx != chosen) {
+                chosen = idx
+                expanded.clear()
+                render()
+                fitRoute()
+            }
+        }
+        map.onBearingChanged = { position.updateCompass(it) }
         map.onPan = position::pan
         map.following = { position.centered }
+        position.onCenteredChanged = {
+            updateLocateState()
+            updateRideRecenter()
+        }
         if (prefs.contains("lat")) {
             map.move(Point(prefs.getFloat("lat", 0f).toDouble(), prefs.getFloat("lon", 0f).toDouble()),
                 prefs.getFloat("zoom", 12.5f).toDouble())
@@ -217,6 +242,43 @@ class MainActivity : Ui() {
         city = region.ifBlank { if (center.distanceTo(nearest.point) < 100000) nearest.name else "" }
         cityLabel?.text = city.ifBlank { "城市" }
     }
+    fun updatePickInfo() {
+        val center = map.center
+        pickCoordLabel?.text = center.coords()
+        val stations = network?.stations
+        var nearest: Place? = null
+        var bestDist = 501
+        if (stations != null) {
+            for (stop in stations) {
+                if (abs(stop.point.lat - center.lat) > 0.006 || abs(stop.point.lon - center.lon) > 0.007) continue
+                val d = stop.point.distanceTo(center)
+                if (d < bestDist) {
+                    bestDist = d
+                    nearest = stop
+                }
+            }
+        }
+        pickTitleLabel?.text = when {
+            nearest != null -> "近 ${nearest.name} · ${distance(bestDist)}"
+            city.isNotBlank() -> "$city · 地图选点"
+            else -> "地图选点"
+        }
+    }
+    private fun updateLocateState() {
+        val btn = locateButton ?: return
+        val active = position.centered && position.current != null
+        if (active) {
+            btn.background = shape(mint, 15, color(0x52006F5F, 0x5571E6C8), 1.5f)
+            btn.elevation = dp(5).toFloat()
+        } else {
+            btn.card(15)
+        }
+    }
+    private fun updateRideRecenter() {
+        val pill = rideRecenterView ?: return
+        val show = page == Page.RIDE && app.ride?.road != null && !position.centered && app.ride?.finished != true
+        pill.visibility = if (show) View.VISIBLE else View.GONE
+    }
     fun locate(asField: Boolean = false) = position.locate(asField)
     fun open(uri: Uri) {
         try { startActivity(Intent(Intent.ACTION_VIEW, uri)) }
@@ -264,10 +326,14 @@ class MainActivity : Ui() {
     }
     fun overlays() {
         map.measuring = page == Page.MEASURE
+        map.picking = page == Page.PICK
         map.stalePosition = position.current == null
         map.road = if (page == Page.RIDE) app.ride?.road else null
         map.stationGates = if (page == Page.PLACE) selected?.let { network?.gatesAt(it.point) }.orEmpty() else emptyList()
-        map.overlays(position.marker, if (page == Page.PLACE) selected else null, store.favorites, journey, points)
+        val alts = if (page == Page.PLAN && plans.size > 1) {
+            plans.mapIndexedNotNull { idx, plan -> if (idx != chosen) idx to plan else null }
+        } else emptyList()
+        map.overlays(position.marker, if (page == Page.PLACE) selected else null, store.favorites, journey, points, alts)
     }
     private fun addMeasure(p: Point) {
         points.add(p)
@@ -284,6 +350,7 @@ class MainActivity : Ui() {
         val side = if (wide && page != Page.HOME) panel.width + dp(24) else 0
         val top = when {
             page == Page.HOME && !hudHidden -> dp(76)
+            topRideBanner != null -> topRideBanner!!.height + dp(8)
             page == Page.RIDE && !wide -> dp(64)
             else -> 0
         }
@@ -300,7 +367,14 @@ class MainActivity : Ui() {
     }
 
     fun render() {
+        val samePage = page == rendered
+        val savedScrollY = if (samePage) scroller?.scrollY ?: 0 else 0
         mapNotice = null
+        locateButton = null
+        topRideBanner = null
+        rideRecenterView = null
+        pickTitleLabel = null
+        pickCoordLabel = null
         val fill = page == Page.SEARCH || page == Page.CITY || page == Page.SATELLITES
         map.syncProvider(coveredByPanel = fill && !wide)
         map.keepScreenOn = page == Page.RIDE
@@ -321,45 +395,52 @@ class MainActivity : Ui() {
         cityLabel = null
         overlays()
         if (hudHidden) {
+            val restore = label("点按恢复界面", 13, Color.WHITE, true).apply {
+                background = shape(0xBA142C29.toInt(), 99)
+                pad(16, 9)
+                elevation = dp(4).toFloat()
+                hit(99) { hudHidden = false; render() }
+            }
+            panel = restore
+            float(restore, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL, WRAP, WRAP, 14, 24)
             updateInsets()
             return
         }
         val home = page == Page.HOME
         val side = wide && !home
+        val rideTopMode = page == Page.RIDE && app.ride?.road != null && !wide
         val width = if (wide) dp(356) else MATCH
-        if (home) float(searchBar(), Gravity.TOP or Gravity.START, width, dp(56), 14, 14)
-        val controls = position.controls()
+        val controls = if (rideTopMode) null else position.controls()
+        var homeTopStack: View? = null
         if (home) {
-            val hud = row().apply {
-                if (controls != null) add(controls, WRAP)
-                add(Space(context), 0, 1, 1f)
+            val topStack = col().apply {
+                clipChildren = false
+                clipToPadding = false
+                add(searchBar(), MATCH, WRAP)
+                gap(8)
                 add(row().apply {
-                    card(14)
-                    pad(10, 0)
-                    add(label(store.provider?.label ?: "内置", 14, accent, true), WRAP)
-                    add(glyph(Icon.Down, accent, 15), dp(19), dp(20))
-                    contentDescription = "切换 SDK"
-                    hit { switchProvider() }
-                }, WRAP, dp(44))
+                    clipChildren = false
+                    if (controls != null) add(controls, WRAP)
+                    add(Space(context), 0, 1, 1f)
+                    add(row().apply {
+                        card(14)
+                        pad(10, 8)
+                        minimumHeight = dp(40)
+                        add(label(store.provider?.label ?: "内置", 13, accent, true).oneLine(), WRAP)
+                        add(glyph(Icon.Down, accent, 14), dp(18), dp(18))
+                        contentDescription = "切换 SDK"
+                        hit(14) { switchProvider() }
+                    }, WRAP)
+                }, MATCH, WRAP)
             }
-            float(hud, Gravity.TOP or Gravity.START, width, WRAP, 14, 80)
+            homeTopStack = topStack
+            float(topStack, Gravity.TOP or Gravity.START, width, WRAP, 14, 12)
         } else if (controls != null) {
             float(controls, Gravity.TOP or if (side) Gravity.END else Gravity.START, WRAP, WRAP, 14, 14)
         }
-        if (store.provider != null && (!fill || side)) {
-            val notice = label("", 13, coral, true).apply {
-                card(14)
-                pad(12, 10)
-                maxWidth = dp(300)
-                hit { map.retryMap() }
-            }
-            mapNotice = notice
-            updateMapNotice()
-            val top = when { home -> 134; controls != null -> 68; else -> 14 }
-            float(notice, Gravity.TOP or if (side) Gravity.END else Gravity.CENTER_HORIZONTAL, WRAP, WRAP, 14, top)
-        }
         val content = col()
         val body = if (home) row() else col()
+        var roadOverlay: RoadOverlay? = null
         when (page) {
             Page.HOME -> body.homeBar()
             Page.SEARCH, Page.CITY -> searchContent(content, body)
@@ -370,20 +451,90 @@ class MainActivity : Ui() {
             Page.PLACE -> placeContent(body)
             Page.PLAN -> planContent(body)
             Page.DETAILS -> detailsContent(body)
-            Page.RIDE -> rides.content(body)
+            Page.RIDE -> roadOverlay = rides.content(body, topMode = rideTopMode)
             else -> toolsContent(body)
+        }
+        roadOverlay?.topBanner?.let { banner ->
+            topRideBanner = banner
+            float(banner, Gravity.TOP or Gravity.START, MATCH, WRAP, 10, 6)
+            banner.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> updateInsets() }
+            position.compactSatellitePill()?.let { sat ->
+                stage.addView(sat, FrameLayout.LayoutParams(WRAP, WRAP, Gravity.TOP or Gravity.START).apply {
+                    setMargins(dp(12), dp(14), dp(12), dp(8))
+                })
+                banner.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+                    val lp = sat.layoutParams as FrameLayout.LayoutParams
+                    val targetTop = banner.height + dp(14)
+                    if (lp.topMargin != targetTop) {
+                        lp.topMargin = targetTop
+                        sat.layoutParams = lp
+                    }
+                }
+            }
+        }
+        if (store.provider != null && (!fill || side)) {
+            val notice = label("", 13, coral, true).apply {
+                card(14)
+                pad(12, 10)
+                maxWidth = dp(300)
+                hit(14) { map.retryMap() }
+            }
+            mapNotice = notice
+            updateMapNotice()
+            val top = when { home -> 124; controls != null -> 66; else -> 14 }
+            float(notice, Gravity.TOP or if (side) Gravity.END else Gravity.CENTER_HORIZONTAL, WRAP, WRAP, 14, top)
+            homeTopStack?.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+                val lp = notice.layoutParams as FrameLayout.LayoutParams
+                val targetTop = (homeTopStack?.height ?: 0) + dp(20)
+                if (lp.topMargin != targetTop) {
+                    lp.topMargin = targetTop
+                    notice.layoutParams = lp
+                }
+            }
+            topRideBanner?.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+                val lp = notice.layoutParams as FrameLayout.LayoutParams
+                val targetTop = (topRideBanner?.height ?: 0) + dp(52)
+                if (lp.topMargin != targetTop) {
+                    lp.topMargin = targetTop
+                    notice.layoutParams = lp
+                }
+            }
         }
         panel = if (home) body.apply { pad(8); card(21) } else {
             val fraction = when (page) {
                 Page.DETAILS -> 0.66f
-                Page.PLAN -> 0.59f
-                Page.RIDE -> 0.52f
+                Page.PLAN -> 0.62f
+                Page.RIDE -> if (rideTopMode) 0.42f else 0.52f
                 Page.MEASURE, Page.PICK -> 0.45f
                 else -> 0.78f
             }
             content.apply {
-                pad(15, 10)
+                pad(14, 9)
                 card(22)
+                if (!fill && !side) {
+                    val handle = row().apply {
+                        gravity = Gravity.CENTER
+                        pad(0, 3)
+                        add(View(context).apply { background = shape(if (dark) 0x4DAAC2BE else 0x45526B68, 2) }, dp(36), dp(4))
+                    }
+                    if ((page == Page.PLAN || page == Page.DETAILS) && plans.isNotEmpty()) {
+                        var startY = 0f
+                        handle.setOnTouchListener { _, event ->
+                            when (event.actionMasked) {
+                                MotionEvent.ACTION_DOWN -> { startY = event.rawY; true }
+                                MotionEvent.ACTION_UP -> {
+                                    val dy = event.rawY - startY
+                                    if (dy > dp(28) && !compact) toggleCompact()
+                                    else if (dy < -dp(28) && compact) toggleCompact()
+                                    else if (abs(dy) < dp(10)) toggleCompact()
+                                    true
+                                }
+                                else -> true
+                            }
+                        }
+                    }
+                    addView(handle, 0, LinearLayout.LayoutParams(MATCH, WRAP))
+                }
                 val scroll = object : ScrollView(this@MainActivity) {
                     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
                         val max = (stage.height * fraction).toInt()
@@ -396,63 +547,102 @@ class MainActivity : Ui() {
                 scroll.isVerticalScrollBarEnabled = false
                 scroll.addView(body, MATCH, WRAP)
                 add(scroll)
+                if (page == Page.PLAN && !compact) planFooter(this)
             }
         }
         float(panel, (if (side || fill) Gravity.TOP else Gravity.BOTTOM) or Gravity.START, width,
             if (fill) MATCH else WRAP, if (home) 14 else 10, 10)
         panel.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> updateInsets() }
-        val showLocate = page == Page.RIDE && (app.ride?.road == null || app.ride?.nextLine != null ||
-            app.ride?.road?.state?.phase == RoadPhase.OFF_ROUTE)
+        if (samePage && savedScrollY > 0) {
+            scroller?.let { scroll -> scroll.post { scroll.scrollTo(0, savedScrollY) } }
+        }
+        roadOverlay?.speedBadge?.let { badge ->
+            float(badge, Gravity.START or Gravity.BOTTOM, dp(58), dp(58), 14, 180)
+            panel.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+                val lp = badge.layoutParams as FrameLayout.LayoutParams
+                val targetBottom = panel.height + dp(20)
+                if (lp.bottomMargin != targetBottom) {
+                    lp.bottomMargin = targetBottom
+                    badge.layoutParams = lp
+                }
+            }
+        }
+        roadOverlay?.recenterPill?.let { pill ->
+            rideRecenterView = pill
+            updateRideRecenter()
+            float(pill, Gravity.END or Gravity.BOTTOM, WRAP, WRAP, 14, 186)
+            panel.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+                val lp = pill.layoutParams as FrameLayout.LayoutParams
+                val targetBottom = panel.height + dp(24)
+                if (lp.bottomMargin != targetBottom) {
+                    lp.bottomMargin = targetBottom
+                    pill.layoutParams = lp
+                }
+            }
+        }
+        val showLocate = !rideTopMode && (page == Page.RIDE && (app.ride?.road == null || app.ride?.nextLine != null ||
+            app.ride?.road?.state?.phase == RoadPhase.OFF_ROUTE))
         if (home || showLocate || page == Page.MEASURE || page == Page.PICK || page == Page.PLACE || (side && page != Page.RIDE) || compact) {
             val buttons = col().apply {
                 if (home) {
-                    add(iconButton(Icon.Layers, "地图显示") { show(Page.STYLE) }.apply { card(15) }, dp(48), dp(48))
-                    gap(10)
+                    add(iconButton(Icon.Layers, "地图显示") { show(Page.STYLE) }.apply { card(15) }, dp(46), dp(46))
+                    gap(9)
                 }
                 if (page != Page.RIDE && (resources.configuration.screenHeightDp > 480 || wide)) {
                     add(col().apply {
                         card(15)
-                        add(iconButton(Icon.Plus, "放大") { map.zoomBy(1.0) }, dp(48), dp(48))
-                        add(iconButton(Icon.Minus, "缩小") { map.zoomBy(-1.0) }, dp(48), dp(48))
+                        add(iconButton(Icon.Plus, "放大") { map.zoomBy(1.0) }, dp(46), dp(46))
+                        add(View(context).apply { setBackgroundColor(border) }, dp(26), dp(1)).also {
+                            (getChildAt(childCount - 1).layoutParams as LinearLayout.LayoutParams).gravity = Gravity.CENTER_HORIZONTAL
+                        }
+                        add(iconButton(Icon.Minus, "缩小") { map.zoomBy(-1.0) }, dp(46), dp(46))
                     })
-                    gap(10)
+                    gap(9)
                 }
-                add(iconButton(Icon.Locate, "定位", accent) {
+                val loc = iconButton(Icon.Locate, "定位", accent) {
                     if (page == Page.RIDE) position.recenter() else locate()
-                }.apply { card(15) }, dp(48), dp(48))
+                }.apply { card(15) }
+                locateButton = loc
+                updateLocateState()
+                add(loc, dp(46), dp(46))
             }
-            float(buttons, Gravity.END or Gravity.BOTTOM, dp(48), WRAP, 14, 36)
+            float(buttons, Gravity.END or Gravity.BOTTOM, dp(46), WRAP, 14, 42)
             if (!side) panel.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
                 val lp = buttons.layoutParams as FrameLayout.LayoutParams
-                lp.bottomMargin = panel.height + dp(44)
-                buttons.layoutParams = lp
+                val targetBottom = panel.height + dp(46)
+                if (lp.bottomMargin != targetBottom) {
+                    lp.bottomMargin = targetBottom
+                    buttons.layoutParams = lp
+                }
             }
         }
     }
 
     private fun searchBar() = row().apply {
         card(18)
-        pad(12, 0)
+        pad(11, 9)
+        minimumHeight = dp(52)
         add(ImageView(context).apply {
             background = shape(jade, 10)
             setImageResource(R.drawable.mark)
-        }, dp(33), dp(33))
-        gap(7)
-        add(label("方寸", 18, ink, true), WRAP)
-        gap(12)
-        add(View(context).apply { setBackgroundColor(0x306A8980) }, dp(1), dp(20))
+            contentDescription = "方寸"
+        }, dp(32), dp(32))
         gap(10)
-        add(glyph(Icon.Search, secondary, 18), dp(18), dp(24))
+        add(glyph(Icon.Search, secondary, 18), dp(18), dp(22))
+        gap(7)
+        add(label("搜索地点、地铁站", 15, secondary).oneLine(), 0, WRAP, 1f)
         gap(6)
-        add(label("地点、地铁站", 15, secondary).oneLine(), 0, WRAP, 1f)
+        add(View(context).apply { setBackgroundColor(0x306A8980) }, dp(1), dp(18))
+        gap(6)
         add(row().apply {
-            pad(3, 0)
-            cityLabel = label(city.ifBlank { "城市" }, 14, accent, true).oneLine().apply { maxWidth = dp(74) }
+            pad(4, 2)
+            cityLabel = label(city.ifBlank { "城市" }, 14, accent, true).oneLine().apply { maxWidth = dp(76) }
             add(cityLabel!!, WRAP)
             add(glyph(Icon.Down, accent, 14), dp(16), dp(18))
-            hit { query = ""; show(Page.CITY) }
-        }, WRAP, MATCH)
-        hit { search(Field.PLACE) }
+            contentDescription = "切换城市"
+            hit(12) { query = ""; show(Page.CITY) }
+        }, WRAP)
+        hit(18) { search(Field.PLACE) }
     }
     private fun LinearLayout.homeBar() {
         add(button("收藏", Icon.Star, plain = true) { show(Page.STARS) }, 0, dp(48), 1f)

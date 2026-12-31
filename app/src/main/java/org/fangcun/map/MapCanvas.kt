@@ -1,5 +1,8 @@
 package org.fangcun.map
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.ValueAnimator
 import android.content.Context
 import android.content.Intent
 import android.graphics.Canvas
@@ -17,6 +20,7 @@ import android.view.GestureDetector
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
+import android.view.animation.DecelerateInterpolator
 import android.widget.FrameLayout
 import android.widget.OverScroller
 import java.util.concurrent.Executor
@@ -29,9 +33,11 @@ class MapCanvas(context: Context, private val store: Storage, private val worker
     var zoom = 12.5
         private set
     var onPick: (Place) -> Unit = {}
+    var onPickRoute: (Int) -> Unit = {}
     var onTap: (Point) -> Unit = {}
     var onMove: () -> Unit = {}
     var onPan: () -> Unit = {}
+    var onBearingChanged: (Float) -> Unit = {}
     var following: () -> Boolean = { false }
     var stalePosition = false
     private var routeCentered = false
@@ -42,6 +48,7 @@ class MapCanvas(context: Context, private val store: Storage, private val worker
     }
     var onMapStatus: (String?) -> Unit = {}
     var measuring = false
+    var picking = false
     var showTraffic = false
     var road: RoadTracker? = null
 
@@ -50,6 +57,7 @@ class MapCanvas(context: Context, private val store: Storage, private val worker
     private val bounds = RectF()
     private val copyright = RectF()
     private val hitTargets = ArrayList<Pair<RectF, Place>>()
+    private val routePillHits = ArrayList<Pair<RectF, Int>>()
     private val occupied = ArrayList<RectF>()
     private var covered = emptyList<RectF>()
     private val primaryLabels = ArrayList<MapStop>()
@@ -98,7 +106,10 @@ class MapCanvas(context: Context, private val store: Storage, private val worker
     var stationGates: List<Gate> = emptyList()
     private var journey: Journey? = null
     private var route = emptyList<MapLine>()
+    private var altPlans = emptyList<Pair<Int, Journey>>()
+    private var altRoutes = emptyList<Pair<Int, List<MapLine>>>()
     private var measure = emptyList<Point>()
+    private var cameraAnimator: ValueAnimator? = null
     private val tileCache = MapTiles(context, ::refreshTiles)
     private var online: ProviderMap? = null
     private var provider: Provider? = null
@@ -133,14 +144,64 @@ class MapCanvas(context: Context, private val store: Storage, private val worker
         isFocusable = true
     }
 
-    fun move(p: Point, z: Double) {
+    fun move(p: Point, z: Double, animate: Boolean = false) {
         pendingFit = null
         scroller.forceFinished(true)
-        updateCamera(p, z)
+        cancelAnimation()
+        val targetZoom = z.coerceIn(minimumZoom, 19.0)
+        if (animate && !bounds.isEmpty && !vectorTouch && abs(targetZoom - zoom) <= 4.0 &&
+            center.distanceTo(p) < 50_000) {
+            animateTo(p, targetZoom)
+            return
+        }
+        updateCamera(p, targetZoom)
         finishMove()
     }
 
-    fun zoomBy(delta: Double) = move(zoomAnchor ?: center, zoom + delta)
+    private fun cancelAnimation() {
+        cameraAnimator?.cancel()
+        cameraAnimator = null
+    }
+
+    private fun animateTo(target: Point, targetZoom: Double) {
+        cancelAnimation()
+        val startX = center.worldX()
+        val startY = center.worldY()
+        val startZ = zoom
+        val endX = target.worldX()
+        val endY = target.worldY()
+        val dx = when {
+            endX - startX > 0.5 -> endX - startX - 1.0
+            endX - startX < -0.5 -> endX - startX + 1.0
+            else -> endX - startX
+        }
+        val dy = endY - startY
+        val dz = targetZoom - startZ
+        if (abs(dx) < 1e-9 && abs(dy) < 1e-9 && abs(dz) < 1e-4) {
+            updateCamera(target, targetZoom)
+            finishMove()
+            return
+        }
+        var cancelled = false
+        cameraAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 200L
+            interpolator = DecelerateInterpolator()
+            addUpdateListener { anim ->
+                val f = anim.animatedValue as Float
+                updateCamera(worldPoint(startX + dx * f, startY + dy * f), startZ + dz * f)
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationCancel(animation: Animator) { cancelled = true }
+                override fun onAnimationEnd(animation: Animator) {
+                    if (cameraAnimator === animation) cameraAnimator = null
+                    if (!cancelled && !closed) finishMove()
+                }
+            })
+            start()
+        }
+    }
+
+    fun zoomBy(delta: Double) = move(zoomAnchor ?: center, zoom + delta, animate = true)
 
     fun syncProvider(coveredByPanel: Boolean) {
         this.coveredByPanel = coveredByPanel
@@ -266,8 +327,10 @@ class MapCanvas(context: Context, private val store: Storage, private val worker
         if (this.heading == angle && this.accuracy == radius && bearing == camera) return
         this.heading = angle
         this.accuracy = radius
-        if (bearing != camera) vector?.requestMove()
+        val bearingChanged = bearing != camera
+        if (bearingChanged) vector?.requestMove()
         bearing = camera
+        if (bearingChanged) onBearingChanged(camera)
         postInvalidateOnAnimation()
     }
 
@@ -336,14 +399,20 @@ class MapCanvas(context: Context, private val store: Storage, private val worker
         }
     }
 
-    fun overlays(current: Point?, selected: Place?, favorites: List<Place>, journey: Journey?, measure: List<Point>) {
+    fun overlays(
+        current: Point?, selected: Place?, favorites: List<Place>, journey: Journey?,
+        measure: List<Point>, alternatives: List<Pair<Int, Journey>> = emptyList()
+    ) {
         this.current = current
         this.selected = selected
         this.favorites = favorites.toList()
         this.measure = measure.toList()
-        if (this.journey !== journey) {
-            routeCentered = false
+        val altChanged = this.altPlans.size != alternatives.size ||
+            this.altPlans.zip(alternatives).any { (a, b) -> a.first != b.first || a.second !== b.second }
+        if (this.journey !== journey || altChanged) {
+            if (this.journey !== journey) routeCentered = false
             this.journey = journey
+            this.altPlans = alternatives.toList()
             projectRoute()
         }
         invalidate()
@@ -351,6 +420,9 @@ class MapCanvas(context: Context, private val store: Storage, private val worker
 
     private fun projectRoute() {
         route = journey?.legs.orEmpty().filter { it.path.isNotEmpty() }.map { MapLine(it, provider) }
+        altRoutes = altPlans.map { (idx, plan) ->
+            idx to plan.legs.filter { it.path.isNotEmpty() }.map { MapLine(it, provider) }
+        }
     }
 
     fun style(tiles: Boolean, lines: Boolean, dense: Boolean, dark: Boolean, cacheMb: Int) {
@@ -374,6 +446,7 @@ class MapCanvas(context: Context, private val store: Storage, private val worker
 
     fun close() {
         closed = true
+        cancelAnimation()
         syncVulkan()
         removeCallbacks(settled)
         removeCallbacks(retryTiles)
@@ -483,7 +556,17 @@ class MapCanvas(context: Context, private val store: Storage, private val worker
         }
 
         override fun onDoubleTap(e: MotionEvent): Boolean {
-            if (!vectorTouch) zoomAt(e.x, e.y, 1.0)
+            if (!vectorTouch) {
+                val view = frame
+                val newZoom = (zoom + 1.0).coerceIn(minimumZoom, 19.0)
+                if (newZoom != zoom) {
+                    val target = zoomAnchor ?: run {
+                        val ratio = 2.0.pow(zoom - newZoom).toFloat()
+                        view.point(e.x + (view.originX - e.x) * ratio, e.y + (view.originY - e.y) * ratio)
+                    }
+                    animateTo(target, newZoom)
+                }
+            }
             return true
         }
 
@@ -509,8 +592,13 @@ class MapCanvas(context: Context, private val store: Storage, private val worker
                     runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, url)) }
                 }
                 else -> {
-                    val place = downPlace
-                    if (place != null) onPick(place) else onTap(tap)
+                    val routeIdx = routePillHits.lastOrNull { it.first.contains(e.x, e.y) }?.second
+                    if (routeIdx != null) {
+                        onPickRoute(routeIdx)
+                    } else {
+                        val place = downPlace
+                        if (place != null) onPick(place) else onTap(tap)
+                    }
                 }
             }
             return true
@@ -525,6 +613,7 @@ class MapCanvas(context: Context, private val store: Storage, private val worker
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (event.actionMasked == MotionEvent.ACTION_DOWN) {
             // Choose a single camera owner for the entire gesture, including the last finger up.
+            cancelAnimation()
             multiTouch = false
             vectorTouch = vector != null && zoomAnchor == null
             parent?.requestDisallowInterceptTouchEvent(true)
@@ -571,6 +660,7 @@ class MapCanvas(context: Context, private val store: Storage, private val worker
             return
         }
         hitTargets.clear()
+        routePillHits.clear()
         occupied.clear()
         primaryLabels.clear()
         otherLabels.clear()
@@ -864,6 +954,18 @@ class MapCanvas(context: Context, private val store: Storage, private val worker
     }
 
     private fun drawRoute(canvas: Canvas, view: MapFrame, gpu: Boolean) {
+        if (route.isEmpty() && altRoutes.isEmpty()) return
+        for ((_, altLines) in altRoutes) {
+            for (line in altLines) {
+                if (!line.trace(path, view)) continue
+                val dashed = line.leg.mode == Mode.WALK
+                val weight = if (dashed) 3.2f else 4.5f
+                stroke(canvas, withAlpha(halo, 175), weight + 2.8f)
+                if (dashed) paint.pathEffect = dash
+                stroke(canvas, withAlpha(lineColor(line.leg, dark), 105), weight)
+                paint.pathEffect = null
+            }
+        }
         if (route.isEmpty()) return
         for (line in route) {
             val active = road?.takeIf { it.leg === line.leg && !it.leg.straightLine }
@@ -908,6 +1010,24 @@ class MapCanvas(context: Context, private val store: Storage, private val worker
                 leg.entrance?.let { drawGate(canvas, view, it) }
             }
         }
+        if (altPlans.isNotEmpty()) {
+            val activePlan = journey
+            if (activePlan != null && activePlan.minutes > 0) {
+                routeMidpoint(activePlan)?.let { mid ->
+                    drawRoutePill(canvas, view.x(mid), view.y(mid), "${activePlan.minutes}分", selected = true,
+                        borderColor = 0xff007665.toInt(), routeIndex = -1)
+                }
+            }
+            for ((idx, plan) in altPlans) {
+                if (plan.minutes <= 0) continue
+                routeMidpoint(plan)?.let { mid ->
+                    val tone = plan.legs.firstOrNull { it.mode.transit || it.path.isNotEmpty() }?.let { lineColor(it, dark) }
+                        ?: 0xff007665.toInt()
+                    drawRoutePill(canvas, view.x(mid), view.y(mid), "${plan.minutes}分", selected = false,
+                        borderColor = tone, routeIndex = idx)
+                }
+            }
+        }
         val labeled = HashSet<String>()
         for (line in route) {
             val leg = line.leg
@@ -922,6 +1042,49 @@ class MapCanvas(context: Context, private val store: Storage, private val worker
         primaryLabels.removeAll { it.place.name in labeled }
         otherLabels.removeAll { it.place.name in labeled }
         busLabels.removeAll { it.place.name in labeled }
+    }
+
+    private fun routeMidpoint(plan: Journey): Point? {
+        val pts = plan.legs.flatMap { it.path }
+        return if (pts.isEmpty()) null else pts[pts.size / 2]
+    }
+
+    private fun drawRoutePill(canvas: Canvas, x: Float, y: Float, text: String, selected: Boolean, borderColor: Int, routeIndex: Int) {
+        if (!bounds.contains(x, y)) return
+        paint.typeface = Typeface.DEFAULT_BOLD
+        paint.textSize = dp * 11f
+        val halfW = paint.measureText(text) / 2f + 8f * dp
+        val halfH = 10.5f * dp
+        val offsets = arrayOf(0f to 0f, 0f to -24f * dp, 0f to 24f * dp, 28f * dp to 0f, -28f * dp to 0f)
+        val rect = RectF()
+        var placed = false
+        for ((ox, oy) in offsets) {
+            rect.set(x + ox - halfW, y + oy - halfH, x + ox + halfW, y + oy + halfH)
+            if (!bounds.contains(rect)) continue
+            if (occupied.none { RectF.intersects(rect, it) }) {
+                placed = true
+                break
+            }
+        }
+        if (!placed) rect.set(x - halfW, y - halfH, x + halfW, y + halfH)
+        if (!bounds.contains(rect)) return
+        paint.style = Paint.Style.FILL
+        paint.color = if (selected) 0xff007665.toInt() else halo
+        canvas.drawRoundRect(rect, halfH, halfH, paint)
+        if (!selected) {
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = 1.4f * dp
+            paint.color = borderColor
+            canvas.drawRoundRect(rect, halfH, halfH, paint)
+            paint.style = Paint.Style.FILL
+        }
+        paint.color = if (selected) Color.WHITE else ink
+        val baseline = rect.centerY() - (paint.ascent() + paint.descent()) / 2f
+        canvas.drawText(text, rect.centerX(), baseline, paint)
+        occupied.add(RectF(rect))
+        if (routeIndex >= 0) {
+            routePillHits.add(RectF(rect.left - 6 * dp, rect.top - 6 * dp, rect.right + 6 * dp, rect.bottom + 6 * dp) to routeIndex)
+        }
     }
 
     private fun drawProgress(canvas: Canvas, view: MapFrame, active: RoadTracker, line: MapLine) {
@@ -1017,26 +1180,15 @@ class MapCanvas(context: Context, private val store: Storage, private val worker
             paint.color = Color.WHITE
             canvas.drawPath(star, paint)
             canvas.restore()
+            if (view.zoom >= 11.5) label(canvas, view, place, x, y, true, onRoute = true)
         }
         selected?.takeIf { route.isEmpty() }?.let {
             val x = view.x(it.point)
             val y = view.y(it.point)
             hitTargets.add(RectF(x - 15 * dp, y - 36 * dp, x + 15 * dp, y + 3 * dp) to it)
-            dot(canvas, x, y, 5f, 0x28062522)
-            canvas.save()
-            canvas.translate(x, y)
-            canvas.scale(dp, dp)
-            paint.style = Paint.Style.STROKE
-            paint.strokeWidth = 4f
-            paint.color = Color.WHITE
-            canvas.drawPath(pin, paint)
-            paint.style = Paint.Style.FILL
-            paint.color = 0xff057764.toInt()
-            canvas.drawPath(pin, paint)
-            paint.color = Color.WHITE
-            canvas.drawCircle(0f, -20f, 5f, paint)
-            canvas.restore()
+            drawPin(canvas, x, y, 0f)
         }
+        if (picking && !bounds.isEmpty) drawCrosshairPin(canvas, bounds.centerX(), bounds.centerY())
         if (measure.isEmpty()) return
         path.rewind()
         for ((i, point) in measure.withIndex()) {
@@ -1046,12 +1198,93 @@ class MapCanvas(context: Context, private val store: Storage, private val worker
         }
         stroke(canvas, halo, 6f)
         stroke(canvas, 0xff157e70.toInt(), 3f)
-        for (point in measure) {
+        var totalMeters = 0L
+        for (i in 0 until measure.lastIndex) {
+            val a = measure[i]
+            val b = measure[i + 1]
+            val segMeters = a.distanceTo(b)
+            totalMeters += segMeters
+            val ax = view.x(a)
+            val ay = view.y(a)
+            val bx = view.x(b)
+            val by = view.y(b)
+            if (hypot((bx - ax).toDouble(), (by - ay).toDouble()) >= 44 * dp) {
+                drawTag(canvas, (ax + bx) / 2f, (ay + by) / 2f - 12 * dp, distance(segMeters), highlight = false)
+            }
+        }
+        for ((i, point) in measure.withIndex()) {
             val x = view.x(point)
             val y = view.y(point)
-            dot(canvas, x, y, 6f, halo)
-            dot(canvas, x, y, 4f, 0xff157e70.toInt())
+            dot(canvas, x, y, 6.5f, halo)
+            dot(canvas, x, y, 4.5f, 0xff157e70.toInt())
+            if (i == 0 && measure.size > 1) dot(canvas, x, y, 2.2f, halo)
         }
+        if (measure.size >= 2) {
+            val last = measure.last()
+            drawTag(canvas, view.x(last), view.y(last) + 18 * dp,
+                "总 " + distance(totalMeters.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()), highlight = true)
+        }
+    }
+
+    private fun drawPin(canvas: Canvas, x: Float, y: Float, lift: Float) {
+        dot(canvas, x, y, 5.5f, 0x28062522)
+        canvas.save()
+        canvas.translate(x, y - lift)
+        canvas.scale(dp, dp)
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = 4f
+        paint.color = Color.WHITE
+        canvas.drawPath(pin, paint)
+        paint.style = Paint.Style.FILL
+        paint.color = 0xff057764.toInt()
+        canvas.drawPath(pin, paint)
+        paint.color = Color.WHITE
+        canvas.drawCircle(0f, -20f, 5f, paint)
+        canvas.restore()
+    }
+
+    private fun drawCrosshairPin(canvas: Canvas, cx: Float, cy: Float) {
+        val accentTone = if (dark) 0xff71e6c8.toInt() else 0xff006f5f.toInt()
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = 1.6f * dp
+        paint.color = withAlpha(accentTone, 175)
+        val inner = 6f * dp
+        val outer = 18f * dp
+        canvas.drawLine(cx - outer, cy, cx - inner, cy, paint)
+        canvas.drawLine(cx + inner, cy, cx + outer, cy, paint)
+        canvas.drawLine(cx, cy - outer, cx, cy - inner, paint)
+        canvas.drawLine(cx, cy + inner, cx, cy + outer, paint)
+        paint.style = Paint.Style.FILL
+        paint.color = withAlpha(accentTone, 32)
+        canvas.drawCircle(cx, cy, 10f * dp, paint)
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = 1.2f * dp
+        paint.color = withAlpha(accentTone, 170)
+        canvas.drawCircle(cx, cy, 10f * dp, paint)
+        paint.style = Paint.Style.FILL
+        drawPin(canvas, cx, cy, if (moving) 6f * dp else 2f * dp)
+    }
+
+    private fun drawTag(canvas: Canvas, x: Float, y: Float, text: String, highlight: Boolean) {
+        if (!bounds.contains(x, y)) return
+        paint.typeface = Typeface.DEFAULT_BOLD
+        paint.textSize = dp * 10.5f
+        val halfW = paint.measureText(text) / 2f + 7f * dp
+        val halfH = 9.5f * dp
+        val rect = RectF(x - halfW, y - halfH, x + halfW, y + halfH)
+        paint.style = Paint.Style.FILL
+        paint.color = if (highlight) 0xff007665.toInt() else withAlpha(halo, 235)
+        canvas.drawRoundRect(rect, halfH, halfH, paint)
+        if (!highlight) {
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = 1.1f * dp
+            paint.color = if (dark) 0x5571e6c8 else 0x50157e70
+            canvas.drawRoundRect(rect, halfH, halfH, paint)
+            paint.style = Paint.Style.FILL
+        }
+        paint.color = if (highlight) Color.WHITE else if (dark) 0xff71e6c8.toInt() else 0xff0e6c5e.toInt()
+        val baseline = rect.centerY() - (paint.ascent() + paint.descent()) / 2f
+        canvas.drawText(text, rect.centerX(), baseline, paint)
     }
 
     private companion object {

@@ -1,6 +1,7 @@
 package org.fangcun.map
 
 import android.app.AlertDialog
+import android.content.res.ColorStateList
 import android.widget.CheckBox
 import android.widget.RadioButton
 import android.widget.RadioGroup
@@ -16,10 +17,15 @@ internal fun MainActivity.alertSummary(): String {
 internal fun MainActivity.rideAlerts() {
     val context = dialogContext()
     val form = col().apply { pad(18, 6) }
+    val tint = ColorStateList.valueOf(accent)
     fun choices(labels: List<String>, selected: Int): RadioGroup {
         val group = RadioGroup(context)
         labels.forEach { value ->
-            group.addView(RadioButton(context).apply { text = value })
+            group.addView(RadioButton(context).apply {
+                text = value
+                setTextColor(ink)
+                buttonTintList = tint
+            })
         }
         group.check(group.getChildAt(selected).id)
         form.add(group)
@@ -28,7 +34,12 @@ internal fun MainActivity.rideAlerts() {
     val advance = choices(advances, prefs.getInt("advanceStops", 2))
     form.note("定位准确时，按距下车站的直线距离追加提醒")
     val radius = choices(radii.map { if (it == 0) "关闭距离提醒" else "$it 米" }, radii.indexOf(prefs.getInt("alertRadius", 0)))
-    val vibration = CheckBox(context).apply { text = "提醒时震动"; isChecked = prefs.getBoolean("rideVibrate", true) }
+    val vibration = CheckBox(context).apply {
+        text = "提醒时震动"
+        setTextColor(ink)
+        buttonTintList = tint
+        isChecked = prefs.getBoolean("rideVibrate", true)
+    }
     form.add(vibration)
     AlertDialog.Builder(context).setTitle("下车提醒")
         .setView(android.widget.ScrollView(context).apply { addView(form) })
@@ -37,7 +48,7 @@ internal fun MainActivity.rideAlerts() {
                 .putInt("alertRadius", radii[radius.indexOfChild(radius.findViewById(radius.checkedRadioButtonId))])
                 .putBoolean("rideVibrate", vibration.isChecked).apply()
             render()
-        }.setNegativeButton("取消", null).show()
+        }.setNegativeButton("取消", null).show().styleDialog()
 }
 
 internal val Leg.walkStart get() = exit?.point ?: path.first()

@@ -123,7 +123,7 @@ fun MainActivity.searchContent(content: LinearLayout, body: LinearLayout) {
             if (store.history.isNotEmpty()) {
                 body.add(row().apply {
                     add(label("最近搜索", 13, secondary), 0, WRAP, 1f)
-                    add(button("清空", plain = true) { store.remember(null); render() }, dp(50))
+                    add(button("清空", plain = true) { store.remember(null); render() }, WRAP)
                 })
                 store.history.take(5).forEach { p -> body.entry(Icon.Clock, p.name, p.detail, p.city) { choose(p) } }
             }
@@ -141,12 +141,12 @@ fun MainActivity.searchContent(content: LinearLayout, body: LinearLayout) {
                 add(button("按我的位置排序", Icon.Locate, plain = true) { locate(false) }, WRAP)
             })
         } else if (places.isNotEmpty()) body.note("$source  ·  距$reference")
-        if (places.isEmpty() && error == null) body.note(when {
-            online && onlineResults == null -> "正在查询${provider?.label}附近站点…"
-            !online && network == null -> "正在载入车站…"
-            query.isBlank() && !cities -> "附近没有找到站点"
-            else -> "没有匹配的地点"
-        })
+        if (places.isEmpty() && error == null) when {
+            online && onlineResults == null -> body.loadingNote("正在查询${provider?.label}附近站点…")
+            !online && network == null -> body.loadingNote("正在载入车站…")
+            query.isBlank() && !cities -> body.note("附近没有找到站点")
+            else -> body.note("没有匹配的地点")
+        }
         places.forEach { p ->
             val area = if (cities) p.region.province else p.region.label.ifBlank { p.city }
             val detail = listOf(area, p.detail).filter { it.isNotBlank() && it != p.name }.joinToString(" · ")
@@ -172,7 +172,7 @@ fun MainActivity.searchContent(content: LinearLayout, body: LinearLayout) {
         val favorites = store.favorites
         if (online && input.isNotEmpty()) {
             body.removeAllViews()
-            body.note("正在用${provider?.label}搜索…")
+            body.loadingNote("正在用${provider?.label}搜索…")
         } else if (online) {
             showResults(emptyList(), true)
         }
@@ -267,13 +267,13 @@ fun MainActivity.placeContent(body: LinearLayout) {
     body.add(row().apply {
         add(button(if (saved != null) "已收藏" else "收藏", Icon.Star, plain = true) {
             val name = fieldView("收藏名称").apply { setText(saved?.name ?: place.name); selectAll() }
-            val dialog = AlertDialog.Builder(dialogContext()).setTitle("收藏地点").setView(name)
+            val dialog = AlertDialog.Builder(dialogContext()).setTitle("收藏地点").setView(paddedInput(name))
                 .setPositiveButton("保存") { _, _ ->
                     store.saveFavorite(place.copy(name = name.text.toString().trim().ifEmpty { place.name }))
                     render()
                 }.setNegativeButton("取消", null)
             if (saved != null) dialog.setNeutralButton("取消收藏") { _, _ -> store.saveFavorite(saved, true); render() }
-            dialog.show()
+            dialog.show().styleDialog(destructiveNeutral = saved != null)
         }, 0, WRAP, 1f)
         add(button("分享", Icon.Share, plain = true) {
             val p = place.point
