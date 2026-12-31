@@ -167,7 +167,7 @@
 
 ### 编译与测试
 
-在项目根目录依次执行（Gradle 会自动调用 Cargo 编译 4 种架构的原生库并编译着色器）：
+在项目根目录执行以下命令。Gradle 会调用 Cargo 编译所选架构的原生库及着色器。
 
 ```sh
 # 1. 安装 Android 目标架构的 Rust 工具链
@@ -181,6 +181,19 @@ rustup target add aarch64-linux-android armv7-linux-androideabi i686-linux-andro
 
 # 4. 编译 Release 包（发布时请使用你自己的签名证书）
 ./gradlew :app:assembleRelease
+```
+
+仅为 ARM64 手机构建 Release 包时，执行以下两条命令即可。APK 只包含 ARM64 原生库，保留三家地图 SDK 和离线数据。
+
+```sh
+rustup target add aarch64-linux-android
+./gradlew :app:assembleRelease -PtargetAbi=arm64-v8a
+```
+
+通用包和单架构包均可在签名前用 Android SDK Build Tools 的 `zipalign -z` 做无损重压缩。将 Build Tools 加入 PATH 后，在项目根目录执行以下命令，再用 `apksigner` 签名生成的 `app-release-aligned.apk`。
+
+```sh
+zipalign -f -P 16 -z 4 app/build/outputs/apk/release/app-release-unsigned.apk app/build/outputs/apk/release/app-release-aligned.apk
 ```
 
 > [!TIP]

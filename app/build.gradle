@@ -2,10 +2,17 @@ plugins {
     id 'com.android.application'
 }
 
-def architectures = [
+def supportedArchitectures = [
     'arm64-v8a': 'aarch64-linux-android', 'armeabi-v7a': 'armv7-linux-androideabi',
     'x86_64': 'x86_64-linux-android', 'x86': 'i686-linux-android'
 ]
+def targetAbi = providers.gradleProperty('targetAbi').orNull
+if (targetAbi != null && !supportedArchitectures.containsKey(targetAbi)) {
+    throw new GradleException("Invalid targetAbi '${targetAbi}'. Choose one of: ${supportedArchitectures.keySet().join(', ')}")
+}
+// Use the same ABI selection for Cargo, the JNI staging directory and SDK libraries.
+def architectures = targetAbi == null ? supportedArchitectures : [(targetAbi): supportedArchitectures[targetAbi]]
+
 def copyLicense = tasks.register('copyLicense', Copy) {
     from rootProject.file('LICENSE')
     into layout.buildDirectory.dir('generated/license')
